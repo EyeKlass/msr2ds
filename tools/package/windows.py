@@ -3,7 +3,7 @@
   python tools/package/windows.py [build folder]      (default: build; MSYS2 UCRT64 in C:/msys64)
 
 The zip holds msr-native.exe, msr-native-direct.exe (the game without the launcher), the MSYS2 libraries it needs
-(SDL3, libpng, zlib, the GCC runtime, shaderc: the vertex shader compiler), recomp/ (the recompiler that builds the native code from the player's dump:
+(SDL3, libiconv, libpng, zlib, the GCC runtime, shaderc: the vertex shader compiler), recomp/ (the recompiler that builds the native code from the player's dump:
 tools/msr/recomp/bundle_files.txt, same layout), README.txt and the licenses. No game code or data: the player's dump, the code made from it, saves and settings all
 go in the user folder the program makes beside itself.
 """
@@ -77,6 +77,8 @@ def main():
     shutil.copy2(ROOT / 'native/runtime/shaders/fsr/LICENSE-AMD-FidelityFX.txt', out / 'LICENSE-AMD-FidelityFX.txt')
     if 'libzstd.dll' in dlls:   # zstd (compressed game files), BSD: MSYS2 keeps its license beside the package's files
         shutil.copy2(MSYS / 'ucrt64/share/licenses/zstd/LICENSE', out / 'LICENSE-zstd.txt')
+    if 'libiconv-2.dll' in dlls:   # GNU libiconv, which MSYS2's SDL 3 links: LGPL 2.1
+        shutil.copy2(MSYS / 'ucrt64/share/licenses/libiconv/COPYING.LIB', out / 'LICENSE-libiconv.txt')
     shutil.copy2(MSYS / 'ucrt64/share/licenses/shaderc/LICENSE', out / 'LICENSE-shaderc.txt')   # Apache 2.0
 
     archive = ROOT / 'dist' / f'{name}.zip'
