@@ -2128,7 +2128,17 @@ static double now_s(void) { return (double)SDL_GetPerformanceCounter() / (double
    circle pad toward the pointer from Samus (msr_samus_view: where the game's camera shows her, then the zoom and the
    16:9 squeeze of msr_world_scale, then the top screen's place in the window). Over the top screen in play the pointer
    is a crosshair; it hides while a gamepad is in use and comes back when the mouse moves. */
-static struct { float x, y, ax, ay; int fire, aim; double moved; } mouse = { 0, 0, 1, 0, 0, 0, 0 };
+static struct { float x, y, ax, ay; int fire, aim; double moved, used; } mouse = { 0, 0, 1, 0, 0, 0, 0, 0 };   /* used: when it last shot or aimed */
+/* the window in front of all others is this program's. SDL's own flag is not enough to hold the pointer by: a window
+   that was never brought to the front can have it */
+static int window_in_front(void) {
+#ifdef _WIN32
+    DWORD pid = 0; const HWND w = GetForegroundWindow();
+    return w && GetWindowThreadProcessId(w, &pid) && pid == GetCurrentProcessId();
+#else
+    return 1;
+#endif
+}
 static void mouse_frame(Rect rt) {
     const int play = msr_world_in_play() && !msr_overlay_visible();
     if (!play) mouse.fire = mouse.aim = 0;
@@ -2151,11 +2161,20 @@ static void mouse_frame(Rect rt) {
     if (cross && want_cross != crossed) { SDL_SetCursor(want_cross ? cross : arrow); crossed = want_cross; }
     if (want_shown != shown) { SDL_ShowCursor(want_shown ? SDL_ENABLE : SDL_DISABLE); shown = want_shown; }
 #ifndef __ANDROID__
-    /* in play with the mouse (no pad in use), the pointer stays in the window (#33: in a window, a shot beside it took
-       the focus away); the settings menu, the game's title and file menus, a pad and leaving the window (Alt+Tab: SDL
-       lets go with the focus and holds it again on return) free it */
+    /* in play, while the mouse shoots or aims and 10 s after, the pointer stays in the window (#33: in a window, a shot
+       beside it took the focus away). The settings menu, the game's title and file menus, a pad and leaving the window
+       (Alt+Tab) free it, until the next shot. It was held all the time without a pad, from the pointer's first visit
+       (2026-12-12, the user: "everytime my mouse enters the window it gets stuck"). */
     static int grabbed = -1;
-    const int want_grab = play && !msr_input_pad_active() && (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) != 0;
+    const int focus = (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) != 0, front = window_in_front();
+    if (mouse.fire || mouse.aim) mouse.used = now_s();
+    if (!play || !focus || !front || msr_input_pad_active()) mouse.used = 0;
+    const int want_grab = mouse.used > 0 && now_s() - mouse.used < 10.0;
+    static const char *trace; static int traced = -1; if (!trace) trace = getenv("PWR_MOUSE_TRACE") ? "1" : "";
+    if (*trace && traced != (play | focus << 1 | front << 2 | want_grab << 3)) {
+        traced = play | focus << 1 | front << 2 | want_grab << 3;
+        fprintf(stderr, "video: mouse: %s, SDL's focus %d, in front %d: %s\n", play ? "in play" : "not in play", focus, front, want_grab ? "held in the window" : "free");
+    }
     if (want_grab != grabbed) { SDL_SetWindowGrab(win, want_grab ? SDL_TRUE : SDL_FALSE); grabbed = want_grab; }
 #endif
 }

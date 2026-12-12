@@ -335,9 +335,10 @@ keys.
   frees the cursor over the map, to pick up a pin already there: drop it on the
   bin to remove it, and move down to the buttons to go back to them. The mouse
   also touches the bottom-screen panel when it shows.
-- **The mouse stays in the window** while you play with it, so a shot beside a
-  windowed game doesn't switch away. The settings menu (F1), the title and file
-  menus, a controller or Alt+Tab let it go.
+- **The mouse stays in the window** while you shoot or aim with it, so a shot beside
+  a windowed game doesn't switch away. It's free again 10 seconds after the last
+  one, and at once with the settings menu (F1), the title and file menus, a
+  controller or Alt+Tab.
 - **The triggers** are buttons like the others: pull one while rebinding a
   control to bind it (Free Aim on LT and Morph Ball on LB, for example).
   **Trigger press point** on the Controls tab sets how far a trigger is pulled
