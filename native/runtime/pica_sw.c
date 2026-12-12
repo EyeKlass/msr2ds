@@ -1143,6 +1143,75 @@ static void draw_debug(uint32_t n, int topo, const uint32_t *idx, int shaded) {
     }
 }
 
+/* Black outside the room Samus is in (#122, msr/room_fog.cpp has the room and the triangles). A picture's world draws
+   leave their target, projection and view here (one slot per target: each eye has its own in stereoscopic 3D); its black
+   goes over the world and the post-processing, under the interface: before the target's first interface draw that does
+   not fill the view, before the touch screen's draws (the game draws both screens into the same memory), and else as the
+   picture is copied to the screen. It is a draw like the game's own, for either renderer: the registers are set for
+   plain blended triangles, and put back. */
+int msr_room_fog_on(void); float msr_fov_gain(float px); void msr_world_scale(float *sx, float *sy);
+unsigned msr_room_fog(const float proj[16], const float view[16], float sx, float sy, Vtx *v, unsigned nv, uint32_t *idx, unsigned ni, unsigned *vertices);
+static struct { uint32_t cbuf, tgt[0x0F]; float proj[16], view[16]; int due; } rfog[2];
+static void room_fog_draw(int k) {
+    enum { NV = 6000, NI = 36000 };
+    static Vtx v[NV]; static uint32_t ix[NI], lst[NV]; static uint32_t keep[sizeof pica_regs / sizeof pica_regs[0]];
+    rfog[k].due = 0;
+    float sx = 1, sy = 1; const float g = msr_fov_gain(-rfog[k].proj[4]);
+    if (!(g > 0.f)) return;
+    msr_world_scale(&sx, &sy);
+    unsigned nv = 0; const unsigned ni = msr_room_fog(rfog[k].proj, rfog[k].view, sx * g, sy * g, v, NV, ix, NI, &nv);
+    if (!ni) return;
+    if (!lst[1]) for (uint32_t i = 0; i < NV; i++) lst[i] = i;
+    memcpy(keep, pica_regs, sizeof keep);
+    for (int i = 0; i < 0x0F; i++) R(0x110 + i) = rfog[k].tgt[i];
+    R(0x112) = R(0x113) = 0xF; R(0x114) = R(0x115) = 0;                         /* the color read and written, depth not */
+    R(0x040) = 0; R(0x065) = 0;                                                /* no culling, no scissor */
+    R(0x080) &= ~0x407u; R(0x08F) = 0; R(0x1C6) |= 1;                          /* no textures, no lighting */
+    R(0x100) = 0x00E40100; R(0x101) = 0x76760000;                              /* blended by its alpha */
+    R(0x104) = 0; R(0x105) = 0; R(0x107) = 0x0F10;                             /* no alpha, stencil or depth test; color and alpha written */
+    R(0x107) &= ~0x0800u;                                                      /* (the target's alpha stays) */
+    static const uint16_t tev[6] = { 0xC0, 0xC8, 0xD0, 0xD8, 0xF0, 0xF8 };
+    for (int t = 0; t < 6; t++) { R(tev[t]) = t ? 0x000F000F : 0; R(tev[t] + 1) = 0; R(tev[t] + 2) = 0; R(tev[t] + 3) = 0; R(tev[t] + 4) = 0; }
+    R(0x0E0) = 0;                                                              /* no fog, the combiners' buffer unused */
+    R(0x242) &= ~15u;                                                          /* (not taken for the game's interface: pica_top_ui) */
+    pica_vk_draw(v, lst, lst, nv, ix, ni, 0);
+    memcpy(pica_regs, keep, sizeof keep);
+}
+/* each draw, before it is made (shaded: its vertices, of an interface draw) */
+static void room_fog_see(const Vtx *shaded, const uint32_t *slots, uint32_t count) {
+    if (fb_w != 240 || fb_h != 400 || !pica_vk_enabled()) return;
+    const int top = f24(R(0x041)) == 120.f && f24(R(0x043)) == 200.f;
+    if (top && (R(0x107) & 1)) {
+        if ((R(0x100) & 3) == 3 || !msr_room_fog_on() || !msr_single() || !msr_world_in_play()) return;
+        const V4 *c = pica_vs_cf;
+        if (c[3].x != 0.f || c[3].y != 0.f || c[3].z != -1.f || c[3].w != 0.f || c[7].x != 0.f || c[7].y != 0.f || c[7].z != 0.f || c[7].w != 1.f) return;
+        if (!(msr_fov_gain(-c[1].x) > 0.f)) return;
+        int k = rfog[0].cbuf == cbuf ? 0 : rfog[1].cbuf == cbuf ? 1 : !rfog[0].due ? 0 : 1;
+        if (rfog[k].due && rfog[k].cbuf == cbuf) return;   /* (the first of the picture: the scene's) */
+        rfog[k].cbuf = cbuf; rfog[k].due = 1;
+        for (int i = 0; i < 0x0F; i++) rfog[k].tgt[i] = R(0x110 + i);
+        for (int i = 0; i < 4; i++) { memcpy(rfog[k].proj + 4 * i, &c[i], 16); memcpy(rfog[k].view + 4 * i, &c[4 + i], 16); }
+        return;
+    }
+    for (int k = 0; k < 2; k++) {
+        if (!rfog[k].due || rfog[k].cbuf != cbuf) continue;
+        if (top) {
+            if (!shaded) return;
+            float y0 = 1e9f, y1 = -1e9f;   /* across the screen */
+            for (uint32_t i = 0; i < count; i++) {
+                const Vtx *p = &shaded[slots[i]]; if (p->pos.w <= 1e-6f) return;
+                const float y = p->pos.y / p->pos.w; if (y < y0) y0 = y; if (y > y1) y1 = y;
+            }
+            if (y0 <= -.99f && y1 >= .99f) return;   /* a fade, a dimming: over the whole view */
+        }
+        room_fog_draw(k);
+    }
+}
+/* gsp.c: the picture at this address goes to the screen */
+void pica_room_fog_finish(uint32_t from) {
+    for (int k = 0; k < 2; k++) if (rfog[k].due && rfog[k].cbuf == from) room_fog_draw(k);
+}
+
 unsigned long long g_gs_draws;   /* draws with the geometry shader stage enabled (not implemented) */
 void pica_sw_draw(int indexed) {
     {   /* PWR_SKIP=<first>-<last>: drop those draws of every game frame (counted from each top-screen swap), to find
@@ -1184,8 +1253,11 @@ void pica_sw_draw(int indexed) {
         idx[i] = slot;
         if (vstamp[slot] != draw_stamp) { vstamp[slot] = draw_stamp; vlist_index[nvlist] = v; vlist_slot[nvlist++] = slot; }
     }
-    if (pica_vk_enabled() && pica_vk_gpu_vs() && pica_vk_vs_ready() && !pica_top_ui()) { draw_debug(n, topo, idx, 0); pica_vk_draw(NULL, vlist_index, vlist_slot, nvlist, idx, n, topo); return; }
+    const int ui = pica_top_ui();
+    if (!ui) room_fog_see(NULL, NULL, 0);
+    if (pica_vk_enabled() && pica_vk_gpu_vs() && pica_vk_vs_ready() && !ui) { draw_debug(n, topo, idx, 0); pica_vk_draw(NULL, vlist_index, vlist_slot, nvlist, idx, n, topo); return; }
     if (nvlist < 128) job_shade(0, 1); else pool_run(job_shade);   /* waking the pool costs more than a small draw */
+    if (ui) room_fog_see(vcache, vlist_slot, nvlist);
     draw_debug(n, topo, idx, 1);
     if (pica_vk_enabled()) { pica_vk_draw(vcache, vlist_index, vlist_slot, nvlist, idx, n, topo); return; }
     Vtx *vb = vcache;

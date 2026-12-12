@@ -78,6 +78,9 @@ inline std::atomic<float> world_zoom{1.f};
 /// "Draw only the 3DS's view"), as in the emulator-based 1.x: it draws what the 3DS's own view
 /// shows, and objects appear at the edges as they come within it; fewer draws.
 inline std::atomic<bool> wide_culling{true};
+/// msr-native: what lies outside the room Samus is in covered in black, where a wider view or the
+/// zoom shows past its edges (room_fog.cpp, #122).
+inline std::atomic<bool> room_fog{false};
 
 /// HUD element size relative to the game's own pixels (1 = same size as on the 3DS).
 inline std::atomic<float> hud_scale{.6f};

@@ -34,6 +34,7 @@ struct PlayerSettings {
     bool aspect_4_3 = false; ///< msr-native: 4:3 mode (Presentation::aspect_4_3), in place of widescreen while on
     float camera_zoom = 1.f; ///< The view in play: below 1 wider, above 1 closer
     bool wide_culling = true; ///< msr-native: the game draws all of a wider view (Presentation::wide_culling)
+    bool room_fog = false; ///< msr-native: black outside the room Samus is in (Presentation::room_fog)
     float hud_scale = .6f;
     float hud_opacity = 1.f;
     bool show_minimap = true;

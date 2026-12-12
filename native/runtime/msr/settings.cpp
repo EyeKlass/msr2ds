@@ -31,6 +31,7 @@ void PlayerSettings::Load(const std::string& path) {
     number("camera_zoom", camera_zoom);
     camera_zoom = std::clamp(camera_zoom, CameraZoomMin, CameraZoomMax);
     flag("wide_culling", wide_culling);
+    flag("room_fog", room_fog);
     number("hud_scale", hud_scale);
     number("hud_opacity", hud_opacity);
     flag("show_minimap", show_minimap);
@@ -114,6 +115,7 @@ void PlayerSettings::Save(const std::string& path) const {
     flag("aspect_4_3", aspect_4_3);
     number("camera_zoom", camera_zoom);
     flag("wide_culling", wide_culling);
+    flag("room_fog", room_fog);
     number("hud_scale", hud_scale);
     number("hud_opacity", hud_opacity);
     flag("show_minimap", show_minimap);

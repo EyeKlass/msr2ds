@@ -665,6 +665,7 @@ static void gx_exec(const uint32_t *w, uint8_t *snap, int irqs[2]) {
         if (pica_vk_transfer_gpu(w[1], w[2], w[3], w[4], w[5])) { irq = GSP_IRQ_PPF; break; }   /* the bloom chain, on the GPU */
         /* the scan-out copy at the internal resolution, from the target's image: then the guest bytes are not needed (video.c
            shows that image), and the GPU need not have finished the target */
+        { extern void pica_room_fog_finish(uint32_t from); pica_room_fog_finish(w[1]); }
         int gpu_scan = pica_vk_display_transfer(w[1], w[2], w[3], w[4], w[5]);
         /* (the bottom screen's pixels for Samus Returns' compositor are read back from its scan-out copy: video.c) */
         if (!gpu_scan) {
