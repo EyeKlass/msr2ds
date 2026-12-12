@@ -831,14 +831,14 @@ static void missed_line(void) {
 static void gx_line(unsigned frames) {
     extern unsigned long long g_prof_hash_ns, g_prof_wb_ns, g_prof_flush_ns, g_prof_draw_ns, g_prof_list_ns, g_prof_fence_ns, g_prof_tex_ns;
     extern unsigned g_gsp_vblanks, g_gsp_vblanks_held;
-    static unsigned long long l_list, l_draw, l_tex, l_flush, l_fence, l_wb, l_hash; static unsigned l_vb, l_held;
+    static unsigned long long l_list, l_draw, l_tex, l_flush, l_fence, l_wb, l_hash; static unsigned l_vb, l_held, l_fetch; extern unsigned g_vk_target_fetches;
     const double fr = frames ? frames : 1;
     if (frames) fprintf(stderr, "native: GX per frame: command lists %.2f ms (drawing %.2f, of it textures %.2f; submitting %.2f), hashing %.2f, write-backs %.2f, "
-                        "waits for the GPU %.2f; VBlanks held back for the GX thread: %u of %u\n", (g_prof_list_ns - l_list) / 1e6 / fr, (g_prof_draw_ns - l_draw) / 1e6 / fr,
+                        "waits for the GPU %.2f; targets read back %u; VBlanks held back for the GX thread: %u of %u\n", (g_prof_list_ns - l_list) / 1e6 / fr, (g_prof_draw_ns - l_draw) / 1e6 / fr,
                         (g_prof_tex_ns - l_tex) / 1e6 / fr, (g_prof_flush_ns - l_flush) / 1e6 / fr, (g_prof_hash_ns - l_hash) / 1e6 / fr, (g_prof_wb_ns - l_wb) / 1e6 / fr,
-                        (g_prof_fence_ns - l_fence) / 1e6 / fr, g_gsp_vblanks_held - l_held, g_gsp_vblanks - l_vb);
+                        (g_prof_fence_ns - l_fence) / 1e6 / fr, g_vk_target_fetches - l_fetch, g_gsp_vblanks_held - l_held, g_gsp_vblanks - l_vb);
     l_list = g_prof_list_ns; l_draw = g_prof_draw_ns; l_tex = g_prof_tex_ns; l_flush = g_prof_flush_ns; l_fence = g_prof_fence_ns; l_wb = g_prof_wb_ns; l_hash = g_prof_hash_ns;
-    l_vb = g_gsp_vblanks; l_held = g_gsp_vblanks_held;
+    l_vb = g_gsp_vblanks; l_held = g_gsp_vblanks_held; l_fetch = g_vk_target_fetches;
 }
 /* Every 2 s, per game frame: the game's frame thread at work (the frame less its time waiting or asleep: kernel.c), the
    GX commands' time (the worker's, and the small ones the game's thread runs), the GPU's drawing (the 3D batches'

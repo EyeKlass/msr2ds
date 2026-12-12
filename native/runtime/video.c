@@ -2023,6 +2023,10 @@ static void fsr_upscale(int i, const Img *src, Rect *r) {
    Land's top screen) */
 static int scan_format(uint32_t format) { return (format & 7) == 1 || (format & 7) == 2; }
 /* a screen at the 3D internal resolution: un-rotate pica_vk's scan-out image (framebuffer orientation) into hi_scr[i] */
+static int has_scan(const ScreenSource *s, int screen_w) {   /* hi_screen will have it */
+    VkImageView v; uint32_t lw, lh;
+    return vk_hw && s->valid && scan_format(s->format) && pica_vk_scanout(s->addr, &v, &lw, &lh) && lw * (uint32_t)screen_w == lh * SCR_H;
+}
 static const Img *hi_screen(int i, const ScreenSource *s, int screen_w) {
     VkImageView v; uint32_t lw, lh;
     if (!s->valid || !scan_format(s->format) || !pica_vk_scanout(s->addr, &v, &lw, &lh) || lw * (uint32_t)screen_w != lh * SCR_H) return NULL;
@@ -2617,7 +2621,12 @@ int video_frame(void) {
     }
 
     ScreenSource top, bottom;
-    gsp_screens(&top, &bottom); decode_screen(&top, TOP_W, top_px);
+    gsp_screens(&top, &bottom);
+    /* the top screen's pixels from guest memory only where they are shown or looked at: the GPU has its own copy to show in
+       nearly every frame (hi_screen; #119: a phone's slow core decoded and uploaded all of it for nothing) */
+    static int tests = -1; if (tests < 0) tests = getenv("PWR_SEQ") || getenv("PWR_TESTPATTERN") || getenv("PWR_TOP_DECODE");
+    int top_decoded = 0;
+    if (!gpu_ok || !vk_hw || use_gl || tests) { decode_screen(&top, TOP_W, top_px); top_decoded = 1; }
     /* the bottom screen: from its scan-out copy's read-back when there is one (pica_vk.c, pica_gl.c: its guest copy is not
        made then) */
     {
@@ -2793,8 +2802,11 @@ int video_frame(void) {
     if (gpu_ok && vk_hw) pica_vk_scan_lock(1);   /* until submitted: a 3D resolution change must not free a scan-out image in use */
     if (gpu_ok) {
         float W = (float)eye_w(), H = (float)eye_h();   /* (stereo: one eye's window) */
-        memcpy(up_ptr, top_px, sizeof top_px); memcpy(up_ptr + sizeof top_px, bot_px, sizeof bot_px);
-        upload(&tex_top, 0); upload(&tex_bot, sizeof top_px);
+        if (!has_scan(&top, TOP_W)) {   /* (no copy of the GPU's: under the scan lock, so hi_screen below finds the same) */
+            if (!top_decoded) decode_screen(&top, TOP_W, top_px);
+            memcpy(up_ptr, top_px, sizeof top_px); upload(&tex_top, 0);
+        }
+        if (!has_scan(&bottom, BOT_W)) { memcpy(up_ptr + sizeof top_px, bot_px, sizeof bot_px); upload(&tex_bot, sizeof top_px); }
         /* the layout label's scale: by window height */
         int ks = (int)(H / 480.0f); ks = ks < 1 ? 1 : ks > UI_KMAX ? UI_KMAX : ks;
         /* screens at the 3D internal resolution when pica_vk kept them (its scan-out images); the scan-out copies were submitted earlier */

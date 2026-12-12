@@ -435,8 +435,11 @@ static void wb_complete_range(uint32_t start, uint32_t end, const Surf *except) 
 /* gsp.c: a GX command (or the CPU, at the VBlank tick: the main thread) reads or writes these guest bytes */
 void pica_gl_sync_range(uint32_t start, uint32_t end) { if (state == 1 && !reset_pending) PROF(1, wb_complete_range(start, end, NULL)); }
 void pica_gl_sync_all(void) { pica_gl_sync_range(0, 0xFFFFFFFFu); }
-/* the VBlank tick (main thread, the GX worker idle): the read-backs that have finished land; nothing waits */
+/* the VBlank tick (main thread, the GX worker idle): the read-backs that have finished land; nothing waits. Only with
+   PWR_VK_EAGER_WB=1 since 2026-12-12: the game's own code never reads them (pica_vk.c wb_eager), what does asks first */
 void pica_gl_sync_ready(void) {
+    static int eager = -1; if (eager < 0) eager = getenv("PWR_VK_EAGER_WB") != NULL;
+    if (!eager) return;
     if (state != 1 || reset_pending || !gl_current()) return;
     for (int i = 0; i < nsurf; i++) {
         Surf *s = &surfs[i];

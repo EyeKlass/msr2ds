@@ -443,9 +443,15 @@ those from the 240x320 target the game drew its bottom screen into. Its guest by
 page classification.
 
 **The renderer never waits for the GPU in a normal frame** (2026-11-02): batches are submitted without waiting, six
-batch sets (command buffers, rings, fence) taking turns (a frame is about 10 batches). A target's download reaches
-guest memory only when something reads those bytes (a GX command over them, a texture there, a save state), when its
-set comes round again, or at the VBlank tick if its batch is done. The TextureCopy above and the bloom/light-shaft
+batch sets (command buffers, rings, fence) taking turns (a frame is about 10 batches). A color target's bytes stay on
+the GPU until something reads them (a GX command over them, a texture there, a save state): then they are fetched,
+waiting for the GPU (`target_fetch`; "targets read back" in the log's GX line, 0 in play). Until 2026-12-12 every
+batch copied each target it drew to host memory and the VBlank tick put those into guest memory, in case the game's
+own code looked there: 8-12 ms a frame on a Mali-G57 (#119). It never does: `PWR_VK_LAND_CHECK=1` (Windows) closes a
+target's pages as it is drawn and logs every access from the game's code: none in 52,000 targets of the
+file menus, a file loading, play in four places and the pause menu. A target asked for three times in quick succession is copied with each
+batch from then on. `PWR_VK_EAGER_WB=1` is the old way (A/B). The top screen's pixels are decoded from guest memory
+only when the GPU has no scan-out image of it (`PWR_TOP_DECODE=1`: always). The TextureCopy above and the bloom/light-shaft
 chain's 2x2 downscales of it (`pica_vk_transfer_gpu`) run between aliases on the GPU; their guest bytes are made from
 the image (`alias_writeback`) only if something reads them, which nothing does in a usual frame. The scan-out
 DisplayTransfer copies the target's image into the image video.c shows, skipping the CPU copy. All of it at every
