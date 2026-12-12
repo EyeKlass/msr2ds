@@ -501,9 +501,13 @@ extern "C" void rt_run(CPU* c) {
             // Samus Returns' cheats: the frame limiter's trap (msr/cheats.cpp) runs the setter calls waiting for the
             // game thread; then the limiter's own instruction, put back, runs here.
             if (ctx.exit == MsrAot::Exit::Patched && msr_game_hook(c) == 0) {
-                if (rt_interpret_step(c) != 0) {
-                    mxcsr.Leave();
-                    Missing(c, "the frame limiter's first instruction");
+                // (calls queued since, by the main thread, have put the trap back where the instruction was: they are run
+                // too, until it is the instruction that is there. 2026-12-12: a step that met the trap ended the program)
+                while (rt_interpret_step(c) != 0) {
+                    if (msr_game_hook(c) != 0) {
+                        mxcsr.Leave();
+                        Missing(c, "the frame limiter's first instruction");
+                    }
                 }
                 break;
             }
