@@ -57,7 +57,7 @@ dump and holds the settings, which are also in an in-game overlay (F1 or Select)
 - Cheats: Infinite energy, infinite missiles and bombs, unlimited Aeion, damage taken and dealt multipliers
 - Save states (experimental): a state keeps the game's saves with it, so loading one never mixes old progress with newer saves
 - Bloom toggle
-- Camera zoom (try this out. It's fun)
+- Camera zoom (try this out. It's fun), with an option to black out the rooms beyond the one you're in
 - Nintendo controller layout is off by default. A is accept, B is back in menus but A is jump in gameplay. This is configurable
 - Mod support, music mods included: drop in your own .ogg, .wav, .mp3 or .flac tracks
 - Steamdeck preset mode to get 60fps performance
@@ -335,9 +335,10 @@ keys.
   frees the cursor over the map, to pick up a pin already there: drop it on the
   bin to remove it, and move down to the buttons to go back to them. The mouse
   also touches the bottom-screen panel when it shows.
-- **The mouse stays in the window** while you play with it, so a shot beside a
-  windowed game doesn't switch away. The settings menu (F1), the title and file
-  menus, a controller or Alt+Tab let it go.
+- **The mouse stays in the window** while you shoot or aim with it, so a shot beside
+  a windowed game doesn't switch away. It's free again 10 seconds after the last
+  one, and at once with the settings menu (F1), the title and file menus, a
+  controller or Alt+Tab.
 - **The triggers** are buttons like the others: pull one while rebinding a
   control to bind it (Free Aim on LT and Morph Ball on LB, for example).
   **Trigger press point** on the Controls tab sets how far a trigger is pulled
@@ -381,8 +382,10 @@ same `settings.ini`; LB and RB switch tabs.
   width with a quarter more of the level above and below; it fills a 4:3
   screen, with bars at the sides of a wider one, and the pause screen keeps to
   it; the title and file menus keep the game's own shape; Widescreen, Ultrawide
-  and Fill 16:10 wait while it's on); camera zoom (0.70-1.50); bloom
-  (0-100%, default 75%); HDR (Windows, once Use HDR is on in Windows' display
+  and Fill 16:10 wait while it's on); camera zoom (0.70-1.50); **Black out other
+  rooms** (off by default: where a wider view or the zoom shows past the edges of
+  the room Samus is in, black with a soft edge covers what lies beyond, such as
+  the far side of doors); bloom (0-100%, default 75%); HDR (Windows, once Use HDR is on in Windows' display
   settings) with its highlights and paper white (by default the display's peak,
   up to 1000 nits, and Windows' SDR content brightness; **Reset HDR to the
   defaults** brings those back); **Stereoscopic 3D** (below), with its 3D depth

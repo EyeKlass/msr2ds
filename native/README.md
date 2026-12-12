@@ -74,6 +74,16 @@ tests). Tested on Windows with an RTX 5090 at 1x-10x internal resolution (4K = 9
   camera's gain takes the larger of the two squeezes (1/0.9). The mouse's aim reads the same scale. Off, 16:9 with bars
   above and below. Where a room's camera limits hold the 3DS's frame at its edge, the extra rows (5.5% at the top and
   the bottom) may show past the room.
+- Black out other rooms (2026-12-12, #122; the Display tab, off by default, `settings.ini` `room_fog`): what a wider view
+  or the zoom shows past the edges of the room Samus is in is covered in black with a soft edge, over the world and the
+  post-processing, under the interface. The room is the game's own: the follow camera's +0x150 points to the current
+  "collision camera", whose shape holds the outline the level gives it (`room_fog.cpp`; the area's .bmscc, 3 to 32
+  points, also diagonal edges). The 3DS's own view reaches some 40 units past it, so the black begins at 45 and is full
+  170 further on. `pica_sw.c` (`room_fog_see`, `room_fog_draw`) draws it as one of the game's own draws, for Vulkan and
+  OpenGL alike, with the projection and the view of that picture's world draws (shader constants c0-c3 and c4-c7), so it
+  stands still in the level and fits each eye in stereoscopic 3D. Through a door the new room comes up in 0.2 s as the
+  old one goes. Not with a camera turned away from the level (scenes). 0.07 ms a frame at 32:9. `PWR_ROOM_TRACE=1` logs
+  each room.
 - Ultrawide (2026-11-03; the Display tab's Ultrawide, on by default, `settings.ini` `ultrawide`): in play the view
   takes the window's aspect when it is wider than 16:9, up to 32:9, everything still on the one screen
   (`compositor.cpp` ViewAspectWanted; wider still, bars at the sides). It widens Widescreen (16:9), so it is never on

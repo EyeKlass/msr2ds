@@ -33,6 +33,7 @@ extern "C" {
 #include "kernel.h"
 }
 extern "C" unsigned g_gsp_top_swaps;   /* gsp.c: game frames */
+void msr_room_note(u32 camera);        // room_fog.cpp: the room this camera is in
 
 namespace {
 
@@ -153,6 +154,7 @@ void SetViewHook(CPU* c) {
     cam.render = Valid(rc + 0x1EC) ? rc : 0;
     cam.render_own = own;
     cam.render_wide = wide;
+    msr_room_note(cam.camera.load(std::memory_order_relaxed));
     if (wide != own) std::memcpy(&c->s[0], &wide, 4);
     if (Valid(c->r[1] + 12)) {
         cam.view_x.store(Rf(c->r[1]), std::memory_order_relaxed);

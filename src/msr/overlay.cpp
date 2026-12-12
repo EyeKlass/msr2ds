@@ -560,6 +560,7 @@ void PlayerSettings::Publish() const {
     P::aspect_4_3 = s.aspect_4_3;
     P::zoom = s.camera_zoom;
     P::wide_culling = s.wide_culling;
+    P::room_fog = s.room_fog;
     P::hud_scale = s.hud_scale;
     P::hud_opacity = s.hud_opacity;
     P::show_minimap = s.show_minimap;
@@ -1925,6 +1926,12 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             row("Camera zoom");
             player_changed |= ImGui::SliderFloat("##zoom", &p.camera_zoom, CameraZoomMin,
                                                  CameraZoomMax, "%.2f");
+            if (e.ultrawide_option) {   // msr-native's renderers (#122)
+                row("Black out other rooms");
+                player_changed |= OnOff("##roomfog", &p.room_fog);
+                Note("Where a wider view or the zoom shows past the edges of the room Samus is in, black with a soft "
+                     "edge covers what lies beyond: the far side of doors, and rooms the game hasn't filled in.");
+            }
             ImGui::EndDisabled();
             if (e.bloom_option) {
                 row("Bloom");
