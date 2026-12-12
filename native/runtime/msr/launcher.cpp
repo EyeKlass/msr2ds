@@ -47,13 +47,13 @@
 #include <string>
 #include <thread>
 #include <vector>
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #ifdef _WIN32
 #include <windows.h>
 #include <commdlg.h>
 #include <shellapi.h>
 #include <shobjidl.h>
-#include <SDL_syswm.h>
+#include <SDL3/SDL_video.h>
 #else
 #include <fcntl.h>
 #include <signal.h>
@@ -1375,9 +1375,8 @@ bool CanBrowse() {
 
 #ifdef _WIN32
 HWND DialogOwner() {   // the launcher's window, so the dialog stays in front of it
-    SDL_SysWMinfo info;
-    SDL_VERSION(&info.version);
-    return video_window() && SDL_GetWindowWMInfo(video_window(), &info) ? info.info.win.window : nullptr;
+    return video_window() ? static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(video_window()),
+                                                                     SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr)) : nullptr;
 }
 #endif
 
@@ -3508,9 +3507,8 @@ int Launcher() {
     msr_save_sync_start(Utf8(S.user).c_str(), 0);   // save sync (save_sync.cpp), when set up: the server asked now
     msr_discord_start(1);   // Discord Rich Presence: "In the launcher" (discord.cpp)
     {
-        char* base = SDL_GetBasePath();
+        const char* base = SDL_GetBasePath();
         msr_mods_init(Utf8(S.user).c_str(), settings.c_str(), base ? base : "");
-        if (base) SDL_free(base);
     }
     MsrIni::File file(settings);
     msr_overlay_launcher(1);

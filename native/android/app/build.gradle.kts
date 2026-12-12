@@ -1,6 +1,6 @@
 // msr-native's Android app (README.md, Releases):
-//   native/android> gradlew assembleRelease -Pmsr.sdl2=<SDL2 source> -Pmsr.zstd=<zstd source> -Pmsr.png=<libpng source>
-// The program (native/CMakeLists.txt) is libmain.so, run by SDL's activity (MsrActivity), with libSDL2.so and
+//   native/android> gradlew assembleRelease -Pmsr.sdl3=<SDL3 source> -Pmsr.zstd=<zstd source> -Pmsr.png=<libpng source>
+// The program (native/CMakeLists.txt) is libmain.so, run by SDL's activity (MsrActivity), with libSDL3.so and
 // libshaderc_shared.so (the vertex shader compiler, from the NDK's own shaderc: buildShaderc below). Nothing of
 // the game is in it: the native code is built on a PC from the player's dump (Build for Android in msr-native's
 // launcher there) and copied into the app's user folder with the game file.
@@ -21,7 +21,7 @@ fun msrPath(name: String): String {
         ?: error("msr.$name is needed: -Pmsr.$name=<folder> (or $env)")
     return file(value).absolutePath.replace('\\', '/')
 }
-val sdlSource = msrPath("sdl2")
+val sdlSource = msrPath("sdl3")
 val jobs = (project.findProperty("msr.jobs") as String?) ?: "8"   // this PC resets under all-core builds
 
 android {
@@ -41,7 +41,7 @@ android {
         externalNativeBuild {
             cmake {
                 arguments(
-                    "-DMSR_SDL2_SOURCE=$sdlSource",
+                    "-DMSR_SDL3_SOURCE=$sdlSource",
                     "-DMSR_ZSTD_SOURCE=${msrPath("zstd")}",
                     "-DMSR_PNG_SOURCE=${msrPath("png")}",
                     "-DANDROID_STL=c++_static",

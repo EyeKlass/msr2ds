@@ -2,8 +2,8 @@
  * program (libmain.so): MsrActivity passes the arguments of the process it runs, and starts the process again with
  * other ones (relaunch), so the launcher and the game each run in a process of their own, as on a PC. */
 #include "android.h"
-#include <SDL.h>
-#include <SDL_system.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_system.h>
 #include <jni.h>
 #include <android/native_window_jni.h>
 #include <errno.h>
@@ -26,7 +26,7 @@ static char place_missing[4096];
 static const char *place_file(void) {
     static char path[4096];
     if (!path[0]) {
-        const char *internal = SDL_AndroidGetInternalStoragePath();
+        const char *internal = SDL_GetAndroidInternalStoragePath();
         snprintf(path, sizeof path, "%s/user-place.txt", internal ? internal : ".");
     }
     return path;
@@ -35,9 +35,9 @@ static const char *place_file(void) {
 const char *msr_android_phone_root(void) {
     static char root[4096];
     if (!root[0]) {
-        const char *dir = (SDL_AndroidGetExternalStorageState() & SDL_ANDROID_EXTERNAL_STORAGE_WRITE)
-                              ? SDL_AndroidGetExternalStoragePath() : NULL;
-        if (!dir) dir = SDL_AndroidGetInternalStoragePath();
+        const char *dir = (SDL_GetAndroidExternalStorageState() & SDL_ANDROID_EXTERNAL_STORAGE_WRITE)
+                              ? SDL_GetAndroidExternalStoragePath() : NULL;
+        if (!dir) dir = SDL_GetAndroidInternalStoragePath();
         snprintf(root, sizeof root, "%s", dir ? dir : ".");
     }
     return root;
@@ -84,8 +84,8 @@ int msr_android_set_root(const char *path) {
    removable storage that is mounted */
 int msr_android_sd_root(char *out, size_t n) {
     out[0] = 0;
-    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
-    jobject activity = (jobject)SDL_AndroidGetActivity();
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    jobject activity = (jobject)SDL_GetAndroidActivity();
     if (!env || !activity) return 0;
     jclass cls = (*env)->GetObjectClass(env, activity);
     jmethodID dirs_m = (*env)->GetMethodID(env, cls, "getExternalFilesDirs", "(Ljava/lang/String;)[Ljava/io/File;");
@@ -131,7 +131,7 @@ int msr_android_sd_root(char *out, size_t n) {
 
 const char *msr_android_module(const char *path) {
     static char copy[4096];
-    const char *internal = SDL_AndroidGetInternalStoragePath();
+    const char *internal = SDL_GetAndroidInternalStoragePath();
     struct stat src, dst;
     if (!internal || stat(path, &src)) return path;
     char dir[4096], tmp[4200];
@@ -164,7 +164,7 @@ const char *msr_android_module(const char *path) {
 const char *msr_android_gpu_drivers(void) {
     static char dir[4096];
     if (!dir[0]) {
-        const char *internal = SDL_AndroidGetInternalStoragePath();
+        const char *internal = SDL_GetAndroidInternalStoragePath();
         snprintf(dir, sizeof dir, "%s/gpu_drivers", internal ? internal : ".");
     }
     return dir;
@@ -180,8 +180,8 @@ static int jni_failed(JNIEnv *env) {
 const char *msr_android_native_libs(void) {
     static char dir[4096];
     if (dir[0]) return dir;
-    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
-    jobject activity = (jobject)SDL_AndroidGetActivity();
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    jobject activity = (jobject)SDL_GetAndroidActivity();
     if (!env || !activity) return dir;
     jclass cls = (*env)->GetObjectClass(env, activity);
     jmethodID get = (*env)->GetMethodID(env, cls, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;");
@@ -206,8 +206,8 @@ const char *msr_android_native_libs(void) {
 }
 
 void msr_android_pick_gpu_driver(void) {
-    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
-    jobject activity = (jobject)SDL_AndroidGetActivity();
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    jobject activity = (jobject)SDL_GetAndroidActivity();
     if (!env || !activity) return;
     jclass cls = (*env)->GetObjectClass(env, activity);
     jmethodID pick = (*env)->GetMethodID(env, cls, "pickGpuDriver", "()V");
@@ -219,8 +219,8 @@ void msr_android_pick_gpu_driver(void) {
 }
 
 void msr_android_open_url(const char *url) {
-    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
-    jobject activity = (jobject)SDL_AndroidGetActivity();
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    jobject activity = (jobject)SDL_GetAndroidActivity();
     if (!env || !activity) return;
     jclass cls = (*env)->GetObjectClass(env, activity);
     jmethodID open = (*env)->GetMethodID(env, cls, "openUrl", "(Ljava/lang/String;)V");
@@ -234,8 +234,8 @@ void msr_android_open_url(const char *url) {
 }
 
 int msr_android_open_user_folder(void) {
-    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
-    jobject activity = (jobject)SDL_AndroidGetActivity();
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    jobject activity = (jobject)SDL_GetAndroidActivity();
     if (!env || !activity) return 0;
     jclass cls = (*env)->GetObjectClass(env, activity);
     jmethodID open = (*env)->GetMethodID(env, cls, "openUserFolder", "()Z");
@@ -249,8 +249,8 @@ int msr_android_open_user_folder(void) {
 }
 
 int msr_android_http(const char *method, const char *url, const char *headers, const char *body_path, const char *out_path) {
-    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();   /* (SDL attaches the calling thread) */
-    jobject activity = (jobject)SDL_AndroidGetActivity();
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();   /* (SDL attaches the calling thread) */
+    jobject activity = (jobject)SDL_GetAndroidActivity();
     if (!env || !activity) return -1;
     int status = -1;
     jclass cls = (*env)->GetObjectClass(env, activity);
@@ -269,8 +269,8 @@ int msr_android_http(const char *method, const char *url, const char *headers, c
 }
 
 void msr_android_relaunch(int argc, const char *const *argv) {
-    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
-    jobject activity = (jobject)SDL_AndroidGetActivity();
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    jobject activity = (jobject)SDL_GetAndroidActivity();
     fflush(NULL);
     if (env && activity) {
         jclass cls = (*env)->GetObjectClass(env, activity);
@@ -301,10 +301,10 @@ static Uint32 bottom_event_type;
 void msr_android_bottom_display(int on) {
     if (on && !bottom_event_type) {
         const Uint32 t = SDL_RegisterEvents(1);
-        if (t != (Uint32)-1) bottom_event_type = t;
+        if (t) bottom_event_type = t;
     }
-    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
-    jobject activity = (jobject)SDL_AndroidGetActivity();
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    jobject activity = (jobject)SDL_GetAndroidActivity();
     if (!env || !activity) return;
     jclass cls = (*env)->GetObjectClass(env, activity);
     jmethodID m = (*env)->GetMethodID(env, cls, "bottomDisplay", "(Z)V");
@@ -318,8 +318,8 @@ void msr_android_bottom_display(int on) {
 unsigned msr_android_bottom_event(void) { return bottom_event_type; }
 
 int msr_android_bottom_available(void) {
-    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
-    jobject activity = (jobject)SDL_AndroidGetActivity();
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    jobject activity = (jobject)SDL_GetAndroidActivity();
     if (!env || !activity) return 0;
     jclass cls = (*env)->GetObjectClass(env, activity);
     jmethodID m = (*env)->GetMethodID(env, cls, "hasBottomDisplay", "()Z");

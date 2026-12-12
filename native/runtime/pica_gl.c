@@ -37,7 +37,7 @@
 #include "gl_load.h"
 #include "msr/msr.h"
 #include "tex_budget.h"
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>

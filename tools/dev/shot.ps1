@@ -59,7 +59,7 @@ public class ShotWin {
 if ($Exe) { $env:PATH = (($env:PATH -split ';') | Where-Object { $_ -notlike '*msys64*' }) -join ';' }
 else { $env:PATH = 'C:\msys64\ucrt64\bin;' + $env:PATH }
 $env:SDL_MOUSE_FOCUS_CLICKTHROUGH = '1'          # posted clicks reach the window without focus
-$env:SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN = '1'   # never takes the foreground
+$env:SDL_WINDOW_ACTIVATE_WHEN_SHOWN = '0'         # never takes the foreground (SDL 3)
 # -GameArgs '' starts the launcher (its user folder: test\, by MSR_NATIVE_HOME); its Play starts the game as a child,
 # whose window the steps and shots then use
 if ($Exe) { Remove-Item Env:MSR_NATIVE_HOME -ErrorAction SilentlyContinue } else { $env:MSR_NATIVE_HOME = $run }

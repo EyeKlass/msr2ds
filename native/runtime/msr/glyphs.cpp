@@ -21,7 +21,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include "msr.h"
 #include "common/cityhash.h"
 #include "msr/button_glyphs.h"
@@ -34,7 +34,7 @@ namespace {
 namespace G = MSR::ButtonGlyphs;
 
 std::atomic<unsigned> version{1};
-u32 device_type = SDL_CONTROLLER_TYPE_UNKNOWN;   // the pad's, when the device is a pad
+u32 device_type = SDL_GAMEPAD_TYPE_STANDARD;   // the pad's, when the device is a pad
 // compositor.cpp (msr_buttons_state): the pad's buttons follow the menus' layout (anything but the HUD), the icons do
 // (a menu shows); the game starts in its menus
 std::atomic<bool> menu_input{true}, menu_icons{true};
@@ -46,9 +46,9 @@ constexpr int DialogSheet = 3;
 
 u32 DeviceOf(int sdl_type) {
     switch (sdl_type) {
-    case SDL_CONTROLLER_TYPE_PS3: case SDL_CONTROLLER_TYPE_PS4: case SDL_CONTROLLER_TYPE_PS5: return G::PlayStation;
-    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO: case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
-    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT: case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return G::Nintendo;
+    case SDL_GAMEPAD_TYPE_PS3: case SDL_GAMEPAD_TYPE_PS4: case SDL_GAMEPAD_TYPE_PS5: return G::PlayStation;
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO: case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT: case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return G::Nintendo;
     default: return G::Xbox;   // Xbox, Steam's virtual pads (SDL names the pad behind them when it can), others
     }
 }
@@ -76,13 +76,13 @@ bool MenuLayout(u32 family, bool icons = false) {
 }
 // the buttons that choose and go back in menus, touch mode and the settings: the bottom and right ones (a Nintendo
 // pad's right and bottom ones); with the Nintendo menu layout, the face buttons bound to the game's A and B
-bool Face(int b) { return b >= SDL_CONTROLLER_BUTTON_A && b <= SDL_CONTROLLER_BUTTON_Y; }
+bool Face(int b) { return b >= SDL_GAMEPAD_BUTTON_SOUTH && b <= SDL_GAMEPAD_BUTTON_NORTH; }
 int ChooseButton(u32 family) {
     if (confirm_right.load(std::memory_order_relaxed)) {
         const int a = input_pad_binds()[C_A];
-        return Face(a) ? a : SDL_CONTROLLER_BUTTON_B;
+        return Face(a) ? a : SDL_GAMEPAD_BUTTON_EAST;
     }
-    return family == G::Nintendo ? SDL_CONTROLLER_BUTTON_B : SDL_CONTROLLER_BUTTON_A;
+    return family == G::Nintendo ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_SOUTH;
 }
 int BackButton(u32 family) {
     const int choose = ChooseButton(family);
@@ -90,7 +90,7 @@ int BackButton(u32 family) {
         const int b = input_pad_binds()[C_B];
         if (Face(b) && b != choose) return b;
     }
-    return choose == SDL_CONTROLLER_BUTTON_A ? SDL_CONTROLLER_BUTTON_B : SDL_CONTROLLER_BUTTON_A;
+    return choose == SDL_GAMEPAD_BUTTON_SOUTH ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_SOUTH;
 }
 
 // a pad button's label on the device in use (SDL maps buttons by position: A south, B east, X west, Y north)
@@ -103,7 +103,7 @@ const char* Label(int button) {
         static const char* const triggers[3][2] = {{"LT", "RT"}, {"L2", "R2"}, {"ZL", "ZR"}};
         return triggers[dev == G::PlayStation ? 1 : dev == G::Nintendo ? 2 : 0][button == PAD_TRIGGER_RIGHT];
     }
-    if (button < 0 || button > SDL_CONTROLLER_BUTTON_DPAD_RIGHT) return "";
+    if (button < 0 || button > SDL_GAMEPAD_BUTTON_DPAD_RIGHT) return "";
     return dev == G::PlayStation ? ps[button] : dev == G::Nintendo ? nin[button] : xbox[button];
 }
 
@@ -120,14 +120,14 @@ const char* RoleName(u32 role) {
     switch (role) {
     case G::PadChoose: return Label(ChooseButton(dev));
     case G::PadCancel: return Label(BackButton(dev));
-    case G::PadSouth: return Label(SDL_CONTROLLER_BUTTON_A);
-    case G::PadEast: return Label(SDL_CONTROLLER_BUTTON_B);
-    case G::PadWest: return Label(SDL_CONTROLLER_BUTTON_X);
-    case G::PadNorth: return Label(SDL_CONTROLLER_BUTTON_Y);
-    case G::PadL1: return Label(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
-    case G::PadR1: return Label(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
-    case G::PadL3: return Label(SDL_CONTROLLER_BUTTON_LEFTSTICK);
-    case G::PadBack: return Label(SDL_CONTROLLER_BUTTON_BACK);
+    case G::PadSouth: return Label(SDL_GAMEPAD_BUTTON_SOUTH);
+    case G::PadEast: return Label(SDL_GAMEPAD_BUTTON_EAST);
+    case G::PadWest: return Label(SDL_GAMEPAD_BUTTON_WEST);
+    case G::PadNorth: return Label(SDL_GAMEPAD_BUTTON_NORTH);
+    case G::PadL1: return Label(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+    case G::PadR1: return Label(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    case G::PadL3: return Label(SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    case G::PadBack: return Label(SDL_GAMEPAD_BUTTON_BACK);
     case G::PadStick: return "Left stick";
     case G::PadDpad: return "D-pad";
     default: return "";
@@ -175,7 +175,7 @@ void Apply(u32 dev) {
         const auto faces = [&](bool menu, u32& out_shown, u32& out_symbols) {
             for (u32 face = 0; face < G::FaceCount; ++face) {
                 const int b = input_pad_bound(static_cast<int>(face), menu);
-                if (b < SDL_CONTROLLER_BUTTON_A || b > SDL_CONTROLLER_BUTTON_Y) continue;   // not a face button: its own icon
+                if (b < SDL_GAMEPAD_BUTTON_SOUTH || b > SDL_GAMEPAD_BUTTON_NORTH) continue;   // not a face button: its own icon
                 const u32 show = dev == G::Xbox ? static_cast<u32>(b) : dev == G::Nintendo ? nintendo_letter[b] : face;
                 out_shown = (out_shown & ~(3u << (face * 2))) | show << (face * 2);
                 if (dev == G::PlayStation) out_symbols |= ps_symbol[b] << (face * 3);
@@ -316,7 +316,7 @@ extern "C" int msr_glyph_play_face(int control, int* pad_button) {
     if (dev != G::Xbox && dev != G::PlayStation && dev != G::Nintendo) return -2;
     const int b = control >= 0 && control < C_COUNT ? input_pad_bound(control, 0) : -1;
     *pad_button = b;
-    if (b < SDL_CONTROLLER_BUTTON_A || b > SDL_CONTROLLER_BUTTON_Y) return -1;
+    if (b < SDL_GAMEPAD_BUTTON_SOUTH || b > SDL_GAMEPAD_BUTTON_NORTH) return -1;
     const bool icons_menu = MenuLayout(dev, true);
     for (int face = 0; face < static_cast<int>(G::FaceCount); ++face)
         if (input_pad_bound(face, icons_menu) == b) return face;

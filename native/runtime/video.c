@@ -1,4 +1,4 @@
-/* Presentation: SDL2 window + Vulkan swapchain.
+/* Presentation: SDL3 window + Vulkan swapchain.
  * Each frame the two LCD framebuffers (stored rotated, 240 pixels per line) are decoded into a 400x240 (top) and a
  * 320x240 (bottom) RGBA image. The GPU presenter uploads them as textures and draws them into an off-screen image the
  * size of the window, placed by the screen layout and filtered (nearest, linear, sharp bilinear; FSR/FXAA, see below),
@@ -25,9 +25,8 @@
 #include "gpu.h"
 #include "input.h"
 #include "msr/msr.h"
-#include <SDL.h>
-#include <SDL_vulkan.h>
-#include <SDL_syswm.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
 #include <vulkan/vulkan.h>
 #ifdef __APPLE__
 #include <vulkan/vulkan_metal.h>   /* VK_EXT_metal_objects: the window's drawable taken outside the queue (video_frame) */
@@ -174,10 +173,10 @@ static int gpu_driver_off;
 #ifdef MSR_VOLK   /* Vulkan's functions loaded at run time (vk_load.c) */
 int msr_vk_load(const char *driver, char *why, size_t why_n);
 int msr_vk_custom(void);
-SDL_bool msr_vk_surface(SDL_Window *win, VkInstance inst, VkSurfaceKHR *surf);
+bool msr_vk_surface(SDL_Window *win, VkInstance inst, VkSurfaceKHR *surf);
 #define vk_create_surface msr_vk_surface
 #else
-#define vk_create_surface SDL_Vulkan_CreateSurface
+#define vk_create_surface(win, inst, surf) SDL_Vulkan_CreateSurface(win, inst, NULL, surf)
 #endif
 static int opt_drawdist = 1;        /* draw distance multiplier (drawdist.c), read when the game starts */
 static int fs_last = 1;   /* the fullscreen mode F11 toggles to */
@@ -222,20 +221,22 @@ static void drawable_size(int *w, int *h);
 static void display_line(void) {
     if (!win) return;
     display_told = 1;
-    const int d = SDL_GetWindowDisplayIndex(win); SDL_DisplayMode dm; memset(&dm, 0, sizeof dm);
-    if (d < 0 || SDL_GetDesktopDisplayMode(d, &dm)) memset(&dm, 0, sizeof dm);
+    const SDL_DisplayID d = SDL_GetDisplayForWindow(win); SDL_DisplayMode dm; memset(&dm, 0, sizeof dm);
+    { const SDL_DisplayMode *m = d ? SDL_GetDesktopDisplayMode(d) : NULL; if (m) dm = *m; }
+    int displays = 0, which = 0;
+    { SDL_DisplayID *all = SDL_GetDisplays(&displays); for (int i = 0; all && i < displays; i++) if (all[i] == d) which = i + 1; SDL_free(all); }
     int ww = 0, wh = 0, pw = 0, ph = 0; SDL_GetWindowSize(win, &ww, &wh); drawable_size(&pw, &ph);
-    char dpi[32] = "", pixels[48] = ""; float ddpi = 0;
-    if (d >= 0 && !SDL_GetDisplayDPI(d, &ddpi, NULL, NULL) && ddpi > 0) snprintf(dpi, sizeof dpi, ", %.0f%% scaling", ddpi / 96.f * 100.f);
+    char dpi[32] = "", pixels[48] = ""; const float scaling = SDL_GetWindowDisplayScale(win);
+    if (scaling > 0) snprintf(dpi, sizeof dpi, ", %.0f%% scaling", scaling * 100.f);
     if ((pw != ww || ph != wh) && pw > 0) snprintf(pixels, sizeof pixels, " (%dx%d pixels)", pw, ph);   /* (#105) */
     const char *driver = SDL_GetCurrentVideoDriver();
-    fprintf(stderr, "video: display: the window %s, %dx%d%s; the display %dx%d at %d Hz (%d of %d)%s; layout %s, window aspect %.2f; SDL's %s video driver%s\n",
+    fprintf(stderr, "video: display: the window %s, %dx%d%s; the display %dx%d at %.4g Hz (%d of %d)%s; layout %s, window aspect %.2f; SDL's %s video driver%s\n",
 #ifdef __ANDROID__
             "the whole screen",
 #else
             opt_fs == 1 ? "borderless fullscreen" : opt_fs == 2 ? "exclusive fullscreen" : "windowed",
 #endif
-            ww, wh, pixels, dm.w, dm.h, dm.refresh_rate, d + 1, SDL_GetNumVideoDisplays(), dpi, layout_names[opt_layout], opt_window_aspect,
+            ww, wh, pixels, dm.w, dm.h, (double)dm.refresh_rate, which, displays, dpi, layout_names[opt_layout], opt_window_aspect,
             driver ? driver : "(none)",
             driver && !strcmp(driver, "x11") && getenv("WAYLAND_DISPLAY") ? " (XWayland: a desktop's scaling stretches this window)" : "");
 }
@@ -243,13 +244,16 @@ static void apply_fullscreen(void) {
 #ifdef __ANDROID__
     return;   /* always the whole screen there (video_init) */
 #endif
-    SDL_SetWindowFullscreen(win, opt_fs == 1 ? SDL_WINDOW_FULLSCREEN_DESKTOP : opt_fs == 2 ? SDL_WINDOW_FULLSCREEN : 0);
+    /* borderless: no mode of its own; exclusive: the desktop's */
+    SDL_SetWindowFullscreenMode(win, opt_fs == 2 ? SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(win)) : NULL);
+    SDL_SetWindowFullscreen(win, opt_fs != 0);
+    SDL_SyncWindow(win);   /* (SDL 3 only asks the system for it: done when this returns, as with SDL 2) */
     if (display_told) display_line();   /* (the first comes once the graphics are open: the window is still being made here) */
 }
 /* A window to go fullscreen is made hidden and shown once it is: made at its windowed size, it showed for two frames
    first, a small window with a blank title bar in the middle of the screen (2026-11-14, the user's video: "a flash"
    as the game started from Steam) */
-static Uint32 hidden_until_fullscreen(void) {
+static SDL_WindowFlags hidden_until_fullscreen(void) {
 #ifdef __ANDROID__
     return 0;
 #else
@@ -265,10 +269,7 @@ static void show_fullscreen(void) {
 
 /* the window's size in pixels (larger than its size in window coordinates on a Retina display) */
 static void drawable_size(int *w, int *h) {
-#ifdef MSR_OPENGL
-    if (use_gl) { SDL_GL_GetDrawableSize(win, w, h); return; }
-#endif
-    SDL_Vulkan_GetDrawableSize(win, w, h);
+    SDL_GetWindowSizeInPixels(win, w, h);
 }
 
 /* ---------------- layouts ---------------- */
@@ -530,9 +531,8 @@ static void match_resolution(int drawable_w, int drawable_h);
    checks DWM's against it */
 double video_display_hz(void) {
     if (!win) return 0;
-    SDL_DisplayMode m; const int i = SDL_GetWindowDisplayIndex(win);
-    if (i < 0 || SDL_GetCurrentDisplayMode(i, &m) || m.refresh_rate <= 0) return 0;
-    return m.refresh_rate;
+    const SDL_DisplayID i = SDL_GetDisplayForWindow(win); const SDL_DisplayMode *m = i ? SDL_GetCurrentDisplayMode(i) : NULL;
+    return m && m->refresh_rate > 0 ? (double)m->refresh_rate : 0;
 }
 /* With V-Sync, FIFO unless the frame rate is above the display's (by more than a hertz: 144 FPS on a 143.86 Hz display
    is FIFO), the rule of the emulator-based 1.x (msr/frame_rate.h OutpacesDisplay). Mailbox for any rate above 60 (as
@@ -694,8 +694,8 @@ static void hdr_detect(void) {
     int formats = has_colorspace_ext && (h10 || scrgb) && !g_vk_rp, opt = 0;   /* (HDR: Vulkan 1.3 only) */
     float peak = 1000.f, paper = 200.f;
 #ifdef _WIN32
-    SDL_SysWMinfo wi; SDL_VERSION(&wi.version);
-    int on = SDL_GetWindowWMInfo(win, &wi) && win_hdr_info(wi.info.win.window, &peak, &paper);
+    void *hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(win), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+    int on = hwnd && win_hdr_info(hwnd, &peak, &paper);
     opt = formats && on ? 2 : 1;
 #else
     opt = formats ? 2 : 0;
@@ -740,7 +740,7 @@ static int stereo_window_y(int y, int wh) { return eye_band() ? y - wh / 4 : y; 
 static int stereo_window_h(int wh) { return eye_band() ? wh / 2 : wh; }
 
 /* the window's surface again before its next swapchain (recreate_surface): Android destroys the window's surface while
-   the app is in the background (SDL_APP_DIDENTERFOREGROUND, or VK_ERROR_SURFACE_LOST_KHR from Vulkan) */
+   the app is in the background (SDL_EVENT_DID_ENTER_FOREGROUND, or VK_ERROR_SURFACE_LOST_KHR from Vulkan) */
 static int surface_reset;
 static int test_refuse;   /* PWR_TEST_SURFACE_LOST (video_frame): the next swapchain refused, 1 as a lost surface, 2 for good */
 /* the surface lost while a swapchain was made for it: none for now, and a new surface before the next one. A swapchain
@@ -774,7 +774,7 @@ static int create_swapchain(void) {
         hdr_mode = h10 ? 1 : 2; sc_format = h10 ? h10 : scrgb; cs = h10 ? VK_COLOR_SPACE_HDR10_ST2084_EXT : VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
     }
     sc_extent = caps.currentExtent;
-    if (sc_extent.width == UINT32_MAX) { int w, h; SDL_Vulkan_GetDrawableSize(win, &w, &h); sc_extent.width = (uint32_t)w; sc_extent.height = (uint32_t)h; }
+    if (sc_extent.width == UINT32_MAX) { int w, h; SDL_GetWindowSizeInPixels(win, &w, &h); sc_extent.width = (uint32_t)w; sc_extent.height = (uint32_t)h; }
 #if defined(__linux__) && !defined(__ANDROID__)
     /* Wayland: the swapchain's size is the program's to choose, and Mesa's drivers report the window's size in the
        desktop's scaled units there (1920x1080 on a 4K display at 200%), which the compositor then stretched: the window's
@@ -783,7 +783,7 @@ static int create_swapchain(void) {
         const char *driver = SDL_GetCurrentVideoDriver();
         int w, h;
         if (driver && !strcmp(driver, "wayland")) {
-            SDL_Vulkan_GetDrawableSize(win, &w, &h);
+            SDL_GetWindowSizeInPixels(win, &w, &h);
             if (w > 0 && h > 0) { sc_extent.width = (uint32_t)w; sc_extent.height = (uint32_t)h; }
         }
     }
@@ -794,7 +794,7 @@ static int create_swapchain(void) {
        (identity), sized as the window is (drivers differ on which way round they report the size), and the compositor
        turns it */
     if (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
-    { int w, h; SDL_Vulkan_GetDrawableSize(win, &w, &h); if (w > 0 && h > 0) { sc_extent.width = (uint32_t)w; sc_extent.height = (uint32_t)h; } }
+    { int w, h; SDL_GetWindowSizeInPixels(win, &w, &h); if (w > 0 && h > 0) { sc_extent.width = (uint32_t)w; sc_extent.height = (uint32_t)h; } }
 #endif
     if (!sc_extent.width || !sc_extent.height) return 0;   /* minimized: try again next frame */
     /* opaque, or what the surface has (Android's often only inherit) */
@@ -1116,24 +1116,25 @@ static int vk_open(int win_w, int win_h, int probe) {
 #endif
     stage_set(STAGE_MAIN, "opening the window");
 #ifdef __ANDROID__
-    const Uint32 win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_FULLSCREEN;   /* the whole screen, without the system bars */
+    const SDL_WindowFlags win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_FULLSCREEN;   /* the whole screen, without the system bars */
 #elif defined(__APPLE__) || defined(__linux__)
     /* a Retina display's own pixels (the drawable is then larger than the window; input and the overlay map between them);
        on Linux a scaled Wayland desktop's (#105: KDE at 200% on a 4K screen; X11 has no such scaling, nothing changes) */
-    const Uint32 win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+    const SDL_WindowFlags win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
 #else
-    const Uint32 win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;
+    const SDL_WindowFlags win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;
 #endif
-    win = SDL_CreateWindow("Metroid: Samus Returns", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h, win_flags | hidden_until_fullscreen());
+    win = SDL_CreateWindow("Metroid: Samus Returns", win_w, win_h, win_flags | hidden_until_fullscreen());
     if (!win) {   /* no Vulkan library at all (vulkan-1.dll comes with the graphics driver) */
         fprintf(stderr, "video: SDL_CreateWindow: %s\n", SDL_GetError());
         snprintf(init_error, sizeof init_error, "%s", SDL_GetError());
         return -1;
     }
+    SDL_SetWindowPosition(win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     SDL_SetWindowMinimumSize(win, BOT_W, SCR_H);
     if (opt_fs) { apply_fullscreen(); show_fullscreen(); }
-    unsigned ne = 0; SDL_Vulkan_GetInstanceExtensions(win, &ne, NULL);
-    const char *exts[20]; if (ne > 16) ne = 16; SDL_Vulkan_GetInstanceExtensions(win, &ne, exts);
+    unsigned ne = 0; const char *exts[20];
+    { Uint32 n = 0; const char *const *need = SDL_Vulkan_GetInstanceExtensions(&n); while (need && ne < n && ne < 16) { exts[ne] = need[ne]; ne++; } }
     int has_portability_enum = 0;
     {   /* HDR swapchain color spaces */
         uint32_t n = 0; vkEnumerateInstanceExtensionProperties(NULL, &n, NULL);
@@ -1413,7 +1414,7 @@ static int vk_open(int win_w, int win_h, int probe) {
     stage_set(STAGE_MAIN, "making the swapchain");
     if (create_swapchain()) return -1;
     stage_set(STAGE_MAIN, "making the command buffers");
-    if (opt_res_match) { int w, h; SDL_Vulkan_GetDrawableSize(win, &w, &h); match_resolution(w, h); }   /* --resolution=0 */
+    if (opt_res_match) { int w, h; SDL_GetWindowSizeInPixels(win, &w, &h); match_resolution(w, h); }   /* --resolution=0 */
 
     VkCommandPoolCreateInfo pci = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = qfam };
     VK(vkCreateCommandPool(dev, &pci, NULL, &pool));
@@ -1472,9 +1473,10 @@ static int gl_open(int win_w, int win_h) {
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
-    win = SDL_CreateWindow("Metroid: Samus Returns", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h,
+    win = SDL_CreateWindow("Metroid: Samus Returns", win_w, win_h,
                            SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | hidden_until_fullscreen());
     if (!win) { snprintf(gl_error, sizeof gl_error, "%s", SDL_GetError()); fprintf(stderr, "video: OpenGL window: %s\n", gl_error); return -1; }
+    SDL_SetWindowPosition(win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     SDL_SetWindowMinimumSize(win, BOT_W, SCR_H);
     if (opt_fs) { apply_fullscreen(); show_fullscreen(); }
     if (vgl_init(win, gl_error, sizeof gl_error)) { fprintf(stderr, "video: OpenGL: %s\n", gl_error); return -1; }
@@ -1493,7 +1495,7 @@ static void gl_close(void) {
 }
 #endif
 
-/* Windows: the controllers' update (SDL_JoystickUpdate) on a thread of its own. Any HID device coming or going (Steam
+/* Windows: the controllers' update (SDL_UpdateJoysticks) on a thread of its own. Any HID device coming or going (Steam
    Input's virtual pads do, as its configurations change) makes SDL look through DirectInput and XInput again, 0.3 s and
    2 s later, for 175 to 300 ms each on the user's PC; on the main thread every one of them held a frame (2026-12-05, a
    session from Steam: eleven frames of 240-900 ms in a minute). The main thread now reads the pads from SDL's events and
@@ -1503,14 +1505,14 @@ static void gl_close(void) {
 #ifdef _WIN32
 #include <objbase.h>
 static SDL_Thread *pad_thread;
-static SDL_atomic_t pad_thread_quit;
+static SDL_AtomicInt pad_thread_quit;
 static int SDLCALL pad_thread_main(void *unused) {
     (void)unused;
     CoInitializeEx(NULL, COINIT_MULTITHREADED);   /* (DirectInput's and Windows.Gaming.Input's objects) */
     int told = 0;
-    while (!SDL_AtomicGet(&pad_thread_quit)) {
+    while (!SDL_GetAtomicInt(&pad_thread_quit)) {
         const Uint64 t0 = SDL_GetPerformanceCounter();
-        SDL_JoystickUpdate();
+        SDL_UpdateJoysticks();
         const double ms = (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
         if (ms >= 50.0 && told < 20) {
             told++;
@@ -1523,13 +1525,13 @@ static int SDLCALL pad_thread_main(void *unused) {
     return 0;
 }
 static void pad_thread_start(void) {
-    SDL_AtomicSet(&pad_thread_quit, 0);
+    SDL_SetAtomicInt(&pad_thread_quit, 0);
     if (!(pad_thread = SDL_CreateThread(pad_thread_main, "controllers", NULL)))
         fprintf(stderr, "video: the controllers' thread: %s (they are updated each frame instead)\n", SDL_GetError());
 }
 static void pad_thread_stop(void) {
     if (!pad_thread) return;
-    SDL_AtomicSet(&pad_thread_quit, 1);
+    SDL_SetAtomicInt(&pad_thread_quit, 1);
     SDL_WaitThread(pad_thread, NULL);
     pad_thread = NULL;
 }
@@ -1554,11 +1556,14 @@ int video_init(int scale) {
         fprintf(stderr, "video: Steam's shader pre-caching layer left out (the game keeps its own pipeline cache)\n");
     }
 #endif
-    /* every pad's face buttons by position (A = bottom), as input.c, glyphs.cpp and the settings take them: SDL 2 names a
-       Nintendo pad's by label unless told (its A, on the right, came as SDL's A, the bottom button) */
-    SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
+    /* (every pad's face buttons come by position, SDL_GAMEPAD_BUTTON_SOUTH the bottom one, as input.c, glyphs.cpp and the
+       settings take them; a Nintendo pad's too) */
+    {   /* SDL 2's names for these two (launch options, desktop files): SDL 3 reads its own only */
+        static const char *const names[][2] = { { "SDL_VIDEODRIVER", "SDL_VIDEO_DRIVER" }, { "SDL_AUDIODRIVER", "SDL_AUDIO_DRIVER" } };
+        for (int i = 0; i < 2; i++) { const char *v = getenv(names[i][0]); if (v && *v && !getenv(names[i][1])) SDL_setenv_unsafe(names[i][1], v, 1); }
+    }
 #ifdef SDL_HINT_AUTO_UPDATE_JOYSTICKS
-    /* the controllers are updated once a frame by video_frame (SDL_JoystickUpdate), apart from the window's messages
+    /* the controllers are updated once a frame by video_frame (SDL_UpdateJoysticks), apart from the window's messages
        (SDL_PollEvent, which did both), so main.c's long-frame lines tell the two apart: on Windows a scan of the devices
        after a change in them can take half a second (2026-11-15: a 0.5 s freeze inside SDL_PollEvent on the user's PC) */
     SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "0");
@@ -1582,15 +1587,15 @@ int video_init(int scale) {
 #if defined(__linux__) && !defined(__ANDROID__)
     /* On a Wayland desktop, Wayland first (#105): SDL 2 tries X11 first, so the window went through XWayland, where a
        desktop's scaling (KDE at 200% on a 4K screen) gave it half the resolution and stretched it, blurry. Natively it
-       gets the display's pixels (SDL_WINDOW_ALLOW_HIGHDPI, drawable_size). X11 stays the fallback; gamescope (the Steam
+       gets the display's pixels (SDL_WINDOW_HIGH_PIXEL_DENSITY, drawable_size). X11 stays the fallback; gamescope (the Steam
        Deck's game mode) and a Steam Deck keep X11, and the player's own SDL_VIDEODRIVER wins (an environment variable
        outranks a hint set here). */
     {
         const char *wl = getenv("WAYLAND_DISPLAY");
-        if (wl && *wl && !getenv("GAMESCOPE_WAYLAND_DISPLAY") && !getenv("SteamDeck")) SDL_SetHint(SDL_HINT_VIDEODRIVER, "wayland,x11");
+        if (wl && *wl && !getenv("GAMESCOPE_WAYLAND_DISPLAY") && !getenv("SteamDeck")) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland,x11");
     }
 #endif
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | (g_input_none ? 0 : SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK))) { fprintf(stderr, "video: SDL_Init: %s\n", SDL_GetError()); return -1; }
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | (g_input_none ? 0 : SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK))) { fprintf(stderr, "video: SDL_Init: %s\n", SDL_GetError()); return -1; }
     if (!g_input_none) pad_thread_start();
     static const int cw[L_COUNT] = { TOP_W, TOP_W + BOT_W, TOP_W + BOT_W / 2, TOP_W, BOT_W, 0, TOP_W }, chh[L_COUNT] = { 2 * SCR_H, SCR_H, SCR_H, SCR_H, SCR_H, SCR_H, 2 * SCR_H };
 #ifndef __ANDROID__
@@ -1598,7 +1603,7 @@ int video_init(int scale) {
                                        are 1200x1440 at the launcher's 3: taller than a 1080p or 1440p display), a
                                        twentieth of its height left for the title bar */
         SDL_Rect ub;
-        if (!SDL_GetDisplayUsableBounds(0, &ub))
+        if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &ub))
             while (scale > 1 && (cw[opt_layout] * scale > ub.w || chh[opt_layout] * scale + ub.h / 20 > ub.h)) scale--;
     }
 #endif
@@ -1722,35 +1727,35 @@ int video_vsync(void) { return opt_vsync; }
 /* every gamepad SDL can map is open (Steam can show a pad twice, a player can switch pads); gc is the one used last: its
    sticks are read, its type names the buttons (msr/glyphs.cpp) */
 #define MAX_PADS 4
-static SDL_GameController *gcs[MAX_PADS], *gc; static SDL_Joystick *joy;
+static SDL_Gamepad *gcs[MAX_PADS], *gc; static SDL_Joystick *joy;
 /* what the main thread knows of them without asking SDL (Windows: pad_thread_main may hold its joystick lock through a
    look for devices): their ids and types from their opening, their sticks and triggers from their events */
-static SDL_JoystickID gcs_id[MAX_PADS]; static int gcs_type[MAX_PADS]; static Sint16 gcs_axis[MAX_PADS][SDL_CONTROLLER_AXIS_MAX];
-static SDL_JoystickID joy_id = -1; static int joy_naxes; static Sint16 joy_axis[8];
+static SDL_JoystickID gcs_id[MAX_PADS]; static int gcs_type[MAX_PADS]; static Sint16 gcs_axis[MAX_PADS][SDL_GAMEPAD_AXIS_COUNT];
+static SDL_JoystickID joy_id; static int joy_naxes; static Sint16 joy_axis[8];
 int video_pad_connected(void) { return gc || joy; }
-static int pad_slot(const SDL_GameController *c) { for (int i = 0; i < MAX_PADS; i++) if (c && gcs[i] == c) return i; return -1; }
-static SDL_GameController *pad_of(SDL_JoystickID id) {
+static int pad_slot(const SDL_Gamepad *c) { for (int i = 0; i < MAX_PADS; i++) if (c && gcs[i] == c) return i; return -1; }
+static SDL_Gamepad *pad_of(SDL_JoystickID id) {
     for (int i = 0; i < MAX_PADS; i++) if (gcs[i] && gcs_id[i] == id) return gcs[i];
     return NULL;
 }
-static void pad_used(SDL_GameController *c) {   /* this pad was used: its sticks are read, its type names the buttons */
+static void pad_used(SDL_Gamepad *c) {   /* this pad was used: its sticks are read, its type names the buttons */
     const int i = pad_slot(c);
     if (i < 0) return;
     gc = c;
     msr_input_device(1, gcs_type[i]);
 }
-static Sint16 pad_axis(SDL_GameController *c, SDL_GameControllerAxis a) { const int i = pad_slot(c); return i >= 0 ? gcs_axis[i][a] : 0; }
+static Sint16 pad_axis(SDL_Gamepad *c, SDL_GamepadAxis a) { const int i = pad_slot(c); return i >= 0 ? gcs_axis[i][a] : 0; }
 int video_pad_any_held(void) {   /* for a new binding: the button that chose the row comes up first */
-    if (gc) for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX; b++) if (SDL_GameControllerGetButton(gc, (SDL_GameControllerButton)b)) return 1;
+    if (gc) for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; b++) if (SDL_GetGamepadButton(gc, (SDL_GamepadButton)b)) return 1;
     return 0;
 }
 unsigned video_pad_combo_held(void) {   /* the pad's buttons held now, as combo bits: what a combo's 5 s count ends on */
     unsigned m = 0;
     if (!gc) return 0;
-    for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX; b++) if (SDL_GameControllerGetButton(gc, (SDL_GameControllerButton)b)) m |= input_combo_bit(b);
+    for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; b++) if (SDL_GetGamepadButton(gc, (SDL_GamepadButton)b)) m |= input_combo_bit(b);
     const int press = input_trigger_press() * 32767 / 100;
-    if (SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > press) m |= input_combo_bit(PAD_TRIGGER_LEFT);
-    if (SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > press) m |= input_combo_bit(PAD_TRIGGER_RIGHT);
+    if (SDL_GetGamepadAxis(gc, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > press) m |= input_combo_bit(PAD_TRIGGER_LEFT);
+    if (SDL_GetGamepadAxis(gc, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > press) m |= input_combo_bit(PAD_TRIGGER_RIGHT);
     return m;
 }
 
@@ -1760,17 +1765,17 @@ unsigned video_pad_combo_held(void) {   /* the pad's buttons held now, as combo 
    go there. The Select button (Back, which opens these settings) in a combo with others does its own thing when it
    comes up instead, if no combo went off while it was down: Back + LB saves without opening the settings first. */
 static unsigned combo_held, combo_fired;    /* the pad's buttons held (combo bits); the combos gone off (a bit each) */
-static SDL_JoystickID combo_pad = -1;
+static SDL_JoystickID combo_pad;   /* (0: none) */
 static int combo_trig[2];                   /* the triggers past their press point (as input.c counts them) */
 static int select_waiting, select_spent;    /* Select is down, its action left for when it comes up; a combo went off since */
 static int combo_event(const SDL_Event *e) {   /* 1: a combo went off, the event goes no further */
     unsigned bit; int down; SDL_JoystickID which;
-    if (e->type == SDL_CONTROLLERBUTTONDOWN || e->type == SDL_CONTROLLERBUTTONUP) {
-        bit = input_combo_bit(e->cbutton.button); down = e->type == SDL_CONTROLLERBUTTONDOWN; which = e->cbutton.which;
-    } else if (e->type == SDL_CONTROLLERAXISMOTION && (e->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT || e->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT)) {
-        const int t = e->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT, was = combo_trig[t];
-        if (input_trigger_pulled(t, e->caxis.value, &combo_trig[t]) == was) return 0;
-        bit = input_combo_bit(t ? PAD_TRIGGER_RIGHT : PAD_TRIGGER_LEFT); down = combo_trig[t]; which = e->caxis.which;
+    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e->type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
+        bit = input_combo_bit(e->gbutton.button); down = e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN; which = e->gbutton.which;
+    } else if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && (e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) {
+        const int t = e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, was = combo_trig[t];
+        if (input_trigger_pulled(t, e->gaxis.value, &combo_trig[t]) == was) return 0;
+        bit = input_combo_bit(t ? PAD_TRIGGER_RIGHT : PAD_TRIGGER_LEFT); down = combo_trig[t]; which = e->gaxis.which;
     } else return 0;
     if (which != combo_pad) { combo_pad = which; combo_held = combo_fired = 0; }   /* another pad: its own buttons */
     if (!down) {
@@ -1785,7 +1790,7 @@ static int combo_event(const SDL_Event *e) {   /* 1: a combo went off, the event
         if (!(m & bit) || (combo_held & m) != m || (combo_fired >> i & 1)) continue;
         combo_fired |= 1u << i;
         if (select_waiting) select_spent = 1;
-        for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX; b++) if (m & ~bit & input_combo_bit(b)) input_pad_sdl(b, 0);
+        for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; b++) if (m & ~bit & input_combo_bit(b)) input_pad_sdl(b, 0);
         if (m & ~bit & input_combo_bit(PAD_TRIGGER_LEFT)) input_pad_sdl(PAD_TRIGGER_LEFT, 0);
         if (m & ~bit & input_combo_bit(PAD_TRIGGER_RIGHT)) input_pad_sdl(PAD_TRIGGER_RIGHT, 0);
         fprintf(stderr, "native: %s (gamepad combo)\n", i == COMBO_SAVE ? "quick save" : "quick load");
@@ -1800,18 +1805,17 @@ static int combo_event(const SDL_Event *e) {   /* 1: a combo went off, the event
    (the combos, 2026-11-14; the stick, 2026-11-17) */
 static double now_s(void);
 static void test_pad_frame(void) {
-#if SDL_VERSION_ATLEAST(2, 24, 0)
     static int state = -1; static SDL_Joystick *joy_t; static const char *script; static double t0; static unsigned held;
     if (state < 0) {
         state = 0;
         if (!(script = getenv("PWR_TEST_PAD"))) return;
         SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");   /* (tests run the window in the background) */
-        SDL_VirtualJoystickDesc d; SDL_zero(d);
-        d.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION; d.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER; d.name = "PWR_TEST_PAD";
-        d.naxes = SDL_CONTROLLER_AXIS_MAX; d.nbuttons = SDL_CONTROLLER_BUTTON_MAX;
-        d.axis_mask = (1u << SDL_CONTROLLER_AXIS_MAX) - 1; d.button_mask = (1u << SDL_CONTROLLER_BUTTON_MAX) - 1;
-        const int idx = SDL_JoystickAttachVirtualEx(&d);
-        if (idx < 0 || !(joy_t = SDL_JoystickOpen(idx))) { fprintf(stderr, "native: PWR_TEST_PAD: %s\n", SDL_GetError()); return; }
+        SDL_VirtualJoystickDesc d; SDL_INIT_INTERFACE(&d);
+        d.type = SDL_JOYSTICK_TYPE_GAMEPAD; d.name = "PWR_TEST_PAD";
+        d.naxes = SDL_GAMEPAD_AXIS_COUNT; d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+        d.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1; d.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1;
+        const SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
+        if (!id || !(joy_t = SDL_OpenJoystick(id))) { fprintf(stderr, "native: PWR_TEST_PAD: %s\n", SDL_GetError()); return; }
         t0 = now_s(); state = 1;
     }
     if (state != 1) return;
@@ -1833,18 +1837,17 @@ static void test_pad_frame(void) {
         if (*p == ',') p++;
     }
     if (want == held) return;
-    for (int b = 0; b < (int)(sizeof names / sizeof *names); b++) if ((want ^ held) >> b & 1) SDL_JoystickSetVirtualButton(joy_t, b, (want >> b & 1) ? SDL_PRESSED : SDL_RELEASED);
+    for (int b = 0; b < (int)(sizeof names / sizeof *names); b++) if ((want ^ held) >> b & 1) SDL_SetJoystickVirtualButton(joy_t, b, (want >> b & 1) != 0);
     /* (a trigger at rest is the axis' bottom: SDL reads the virtual pad's full-range axis as 0-32767, so 0 was half pulled
        and a trigger never came up) */
-    if ((want ^ held) >> 24 & 1) SDL_JoystickSetVirtualAxis(joy_t, SDL_CONTROLLER_AXIS_TRIGGERLEFT, (want >> 24 & 1) ? 32767 : -32768);
-    if ((want ^ held) >> 25 & 1) SDL_JoystickSetVirtualAxis(joy_t, SDL_CONTROLLER_AXIS_TRIGGERRIGHT, (want >> 25 & 1) ? 32767 : -32768);
+    if ((want ^ held) >> 24 & 1) SDL_SetJoystickVirtualAxis(joy_t, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, (want >> 24 & 1) ? 32767 : -32768);
+    if ((want ^ held) >> 25 & 1) SDL_SetJoystickVirtualAxis(joy_t, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, (want >> 25 & 1) ? 32767 : -32768);
     if ((want ^ held) >> 26 & 0xF) {   /* the left stick (SDL's y is down) */
-        SDL_JoystickSetVirtualAxis(joy_t, SDL_CONTROLLER_AXIS_LEFTX, (Sint16)((want >> 26 & 1 ? 32767 : 0) - (want >> 27 & 1 ? 32767 : 0)));
-        SDL_JoystickSetVirtualAxis(joy_t, SDL_CONTROLLER_AXIS_LEFTY, (Sint16)((want >> 29 & 1 ? 32767 : 0) - (want >> 28 & 1 ? 32767 : 0)));
+        SDL_SetJoystickVirtualAxis(joy_t, SDL_GAMEPAD_AXIS_LEFTX, (Sint16)((want >> 26 & 1 ? 32767 : 0) - (want >> 27 & 1 ? 32767 : 0)));
+        SDL_SetJoystickVirtualAxis(joy_t, SDL_GAMEPAD_AXIS_LEFTY, (Sint16)((want >> 29 & 1 ? 32767 : 0) - (want >> 28 & 1 ? 32767 : 0)));
     }
     fprintf(stderr, "native: PWR_TEST_PAD at %.1f s: %#x\n", t, want);
     held = want;
-#endif
 }
 static int select_in_combo(int button) {   /* the Select button is in a combo with others: it acts when it comes up */
     const unsigned bit = input_combo_bit(button);
@@ -1864,8 +1867,8 @@ static int select_acts(int button, int down) {
    Windows names Bluetooth's HID service in it, and USB's; XInput says neither), Steam Input's virtual pad (the real one
    behind it), and whether it has a gyro. The path itself is not logged: a Bluetooth one holds the pad's address. */
 static void pad_describe(SDL_Joystick *j, int gyro, char *out, size_t n) {
-    const unsigned vid = SDL_JoystickGetVendor(j), pid = SDL_JoystickGetProduct(j);
-    const char *path = SDL_JoystickPath(j); char p[512] = "";
+    const unsigned vid = SDL_GetJoystickVendor(j), pid = SDL_GetJoystickProduct(j);
+    const char *path = SDL_GetJoystickPath(j); char p[512] = "";
     if (path) { snprintf(p, sizeof p, "%s", path); for (char *c = p; *c; c++) *c = (char)toupper((unsigned char)*c); }
     const char *how = vid == 0x28DE && pid == 0x11FF ? "Steam Input's virtual pad (the real one is behind Steam)"
                     : strstr(p, "{00001124-") || strstr(p, "BTHENUM") || strstr(p, "_VID&0002") ? "Bluetooth"
@@ -1877,45 +1880,45 @@ static void pad_describe(SDL_Joystick *j, int gyro, char *out, size_t n) {
 }
 /* gamepads: only without --input=none. Controllers with an SDL mapping use the controller API; others fall back to raw joystick
    buttons/axes/hat (0..3 = south,east,west,north as most pads number them, 4/5 = L/R, 6/7 = select/start) */
-static void pad_open(int idx) {
+static void pad_open(SDL_JoystickID id) {
     /* PWR_TEST_PAD: its virtual pad alone. It lets controllers be read in the background (test runs), which let a real
        pad plugged into this computer press buttons in the test's window too (2026-11-20). */
     if (getenv("PWR_TEST_PAD")) {
-        const char *name = SDL_JoystickNameForIndex(idx);
+        const char *name = SDL_GetJoystickNameForID(id);
         if (!name || strcmp(name, "PWR_TEST_PAD")) return;
     }
-    if (SDL_IsGameController(idx)) {
-        SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(idx);
+    if (SDL_IsGamepad(id)) {
         if (pad_of(id)) return;
         for (int i = 0; i < MAX_PADS; i++) if (!gcs[i]) {
-            if (!(gcs[i] = SDL_GameControllerOpen(idx))) return;
-            static const char *const types[] = { "unknown", "Xbox 360", "Xbox One", "PS3", "PS4", "Nintendo Switch Pro", "virtual", "PS5",
-                                                 "Amazon Luna", "Google Stadia", "NVIDIA Shield", "Joy-Con (L)", "Joy-Con (R)", "Joy-Con pair" };
-            int t = (int)SDL_GameControllerGetType(gcs[i]);
+            if (!(gcs[i] = SDL_OpenGamepad(id))) return;
+            int t = (int)SDL_GetGamepadType(gcs[i]);
+            static const char *const types[] = { "unknown", "standard", "Xbox 360", "Xbox One", "PS3", "PS4", "PS5", "Nintendo Switch Pro",
+                                                 "Joy-Con (L)", "Joy-Con (R)", "Joy-Con pair", "GameCube", "Steam Controller" };
+            const char *const type = t >= 0 && t < (int)(sizeof types / sizeof *types) ? types[t] : SDL_GetGamepadStringForType((SDL_GamepadType)t);
             gcs_id[i] = id; gcs_type[i] = t;
-            for (int a = 0; a < SDL_CONTROLLER_AXIS_MAX; a++) gcs_axis[i][a] = SDL_GameControllerGetAxis(gcs[i], (SDL_GameControllerAxis)a);
-            char about[200]; pad_describe(SDL_GameControllerGetJoystick(gcs[i]), SDL_GameControllerHasSensor(gcs[i], SDL_SENSOR_GYRO), about, sizeof about);
-            fprintf(stderr, "pwr: controller opened: %s (%s; %s)\n", SDL_GameControllerName(gcs[i]), t >= 0 && t < (int)(sizeof types / sizeof *types) ? types[t] : "?", about);
+            for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; a++) gcs_axis[i][a] = SDL_GetGamepadAxis(gcs[i], (SDL_GamepadAxis)a);
+            char about[200]; pad_describe(SDL_GetGamepadJoystick(gcs[i]), SDL_GamepadHasSensor(gcs[i], SDL_SENSOR_GYRO), about, sizeof about);
+            fprintf(stderr, "pwr: controller opened: %s (%s; %s)\n", SDL_GetGamepadName(gcs[i]) ? SDL_GetGamepadName(gcs[i]) : "?", type ? type : "unknown", about);
             if (!gc) pad_used(gcs[i]);   /* the first one names the buttons until another is used */
             return;
         }
         return;
     }
     if (gc || joy) return;
-    if ((joy = SDL_JoystickOpen(idx))) {
-        joy_id = SDL_JoystickInstanceID(joy);
-        joy_naxes = SDL_JoystickNumAxes(joy); if (joy_naxes > 8) joy_naxes = 8;
-        for (int a = 0; a < joy_naxes; a++) joy_axis[a] = SDL_JoystickGetAxis(joy, a);
+    if ((joy = SDL_OpenJoystick(id))) {
+        joy_id = SDL_GetJoystickID(joy);
+        joy_naxes = SDL_GetNumJoystickAxes(joy); if (joy_naxes > 8) joy_naxes = 8;
+        for (int a = 0; a < joy_naxes; a++) joy_axis[a] = SDL_GetJoystickAxis(joy, a);
         char about[200]; pad_describe(joy, 0, about, sizeof about);
-        fprintf(stderr, "pwr: controller opened: %s (joystick, %d buttons, %d axes, %d hats; %s)\n", SDL_JoystickName(joy), SDL_JoystickNumButtons(joy),
-                SDL_JoystickNumAxes(joy), SDL_JoystickNumHats(joy), about);
+        fprintf(stderr, "pwr: controller opened: %s (joystick, %d buttons, %d axes, %d hats; %s)\n", SDL_GetJoystickName(joy), SDL_GetNumJoystickButtons(joy),
+                SDL_GetNumJoystickAxes(joy), SDL_GetNumJoystickHats(joy), about);
     }
 }
 static void pad_axes(void) {
     int x, y, rx, ry;
     if (gc) {   /* (the sticks as their events left them: pad_axis) */
-        x = pad_axis(gc, SDL_CONTROLLER_AXIS_LEFTX); y = -pad_axis(gc, SDL_CONTROLLER_AXIS_LEFTY);
-        rx = pad_axis(gc, SDL_CONTROLLER_AXIS_RIGHTX); ry = -pad_axis(gc, SDL_CONTROLLER_AXIS_RIGHTY);
+        x = pad_axis(gc, SDL_GAMEPAD_AXIS_LEFTX); y = -pad_axis(gc, SDL_GAMEPAD_AXIS_LEFTY);
+        rx = pad_axis(gc, SDL_GAMEPAD_AXIS_RIGHTX); ry = -pad_axis(gc, SDL_GAMEPAD_AXIS_RIGHTY);
     } else if (joy) {   /* raw pads: axes 0/1 left stick; right stick 3/4 on six-axis pads (2 is a trigger), else 2/3 */
         int na = joy_naxes, r0 = na >= 6 ? 3 : 2;
         x = na > 0 ? joy_axis[0] : 0; y = na > 1 ? -joy_axis[1] : 0;
@@ -1939,13 +1942,13 @@ static void next_layout(void) {
 
 /* hotkeys (never passed to the game): F11 / Alt+Enter fullscreen, F9 next layout. Returns 1 when the key was a hotkey. */
 static int hotkey(const SDL_KeyboardEvent *k) {
-    if (k->type != SDL_KEYDOWN || k->repeat) return k->keysym.sym == SDLK_F11 || k->keysym.sym == SDLK_F9 || k->keysym.sym == SDLK_F5 || k->keysym.sym == SDLK_F8 || (k->keysym.sym == SDLK_RETURN && (k->keysym.mod & KMOD_ALT));
-    if (k->keysym.sym == SDLK_F5) { msr_state_quick_save(); return 1; }   /* the settings' Quick save and Quick load */
-    if (k->keysym.sym == SDLK_F8) { msr_state_quick_load(); return 1; }
-    if (k->keysym.sym == SDLK_F11 || (k->keysym.sym == SDLK_RETURN && (k->keysym.mod & KMOD_ALT))) {
+    if (k->type != SDL_EVENT_KEY_DOWN || k->repeat) return k->key == SDLK_F11 || k->key == SDLK_F9 || k->key == SDLK_F5 || k->key == SDLK_F8 || (k->key == SDLK_RETURN && (k->mod & SDL_KMOD_ALT));
+    if (k->key == SDLK_F5) { msr_state_quick_save(); return 1; }   /* the settings' Quick save and Quick load */
+    if (k->key == SDLK_F8) { msr_state_quick_load(); return 1; }
+    if (k->key == SDLK_F11 || (k->key == SDLK_RETURN && (k->mod & SDL_KMOD_ALT))) {
         opt_fs = opt_fs ? 0 : fs_last; apply_fullscreen(); msr_overlay_fullscreen(opt_fs != 0); return 1;
     }
-    if (k->keysym.sym == SDLK_F9) { next_layout(); return 1; }
+    if (k->key == SDLK_F9) { next_layout(); return 1; }
     return 0;
 }
 
@@ -2163,7 +2166,7 @@ static void mouse_frame(Rect rt) {
     const double idle = now_s() - mouse.moved;
     const int want_cross = play && over, want_shown = !((play && msr_input_pad_active() && idle > 2.0) || idle > 10.0);
     if (cross && want_cross != crossed) { SDL_SetCursor(want_cross ? cross : arrow); crossed = want_cross; }
-    if (want_shown != shown) { SDL_ShowCursor(want_shown ? SDL_ENABLE : SDL_DISABLE); shown = want_shown; }
+    if (want_shown != shown) { if (want_shown) SDL_ShowCursor(); else SDL_HideCursor(); shown = want_shown; }
 #ifndef __ANDROID__
     /* in play, while the mouse shoots or aims and 10 s after, the pointer stays in the window (#33: in a window, a shot
        beside it took the focus away). The settings menu, the game's title and file menus, a pad and leaving the window
@@ -2179,7 +2182,7 @@ static void mouse_frame(Rect rt) {
         traced = play | focus << 1 | front << 2 | want_grab << 3;
         fprintf(stderr, "video: mouse: %s, SDL's focus %d, in front %d: %s\n", play ? "in play" : "not in play", focus, front, want_grab ? "held in the window" : "free");
     }
-    if (want_grab != grabbed) { SDL_SetWindowGrab(win, want_grab ? SDL_TRUE : SDL_FALSE); grabbed = want_grab; }
+    if (want_grab != grabbed) { SDL_SetWindowMouseGrab(win, want_grab != 0); grabbed = want_grab; }
 #endif
 }
 
@@ -2460,21 +2463,21 @@ int video_frame(void) {
     /* (the stages: main.c's long-frame lines) */
 #ifdef SDL_HINT_AUTO_UPDATE_JOYSTICKS
     if (!pad_thread) {   /* (Windows: on the controllers' thread, pad_thread_main) */
-        stage_set(STAGE_MAIN, "updating the controllers (SDL_JoystickUpdate: their state, a scan after a device change)");
-        SDL_JoystickUpdate();   /* (not by SDL_PollEvent: video_init) */
+        stage_set(STAGE_MAIN, "updating the controllers (SDL_UpdateJoysticks: their state, a scan after a device change)");
+        SDL_UpdateJoysticks();   /* (not by SDL_PollEvent: video_init) */
     }
 #endif
     while (stage_set(STAGE_MAIN, "reading the window's messages (SDL_PollEvent)"), SDL_PollEvent(&e)) {
         stage_set(STAGE_MAIN, "handling a window or controller event");
-        if (e.type == SDL_QUIT) return 0;
+        if (e.type == SDL_EVENT_QUIT) return 0;
 #ifdef __ANDROID__
-        if (e.type == SDL_APP_DIDENTERFOREGROUND) { surface_reset = 1; continue; }   /* a new window surface */
+        if (e.type == SDL_EVENT_DID_ENTER_FOREGROUND) { surface_reset = 1; continue; }   /* a new window surface */
         if (e.type && e.type == msr_android_bottom_event()) { bottom_touch(&e); continue; }   /* the bottom output's touch */
-        if ((e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) && e.key.keysym.sym == SDLK_AC_BACK) {
+        if ((e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) && e.key.key == SDLK_AC_BACK) {
             /* Back: the menu, as F1; in the launcher, out of what is open, as Escape */
             const int launcher = msr_overlay_launcher_mode();
-            e.key.keysym.sym = launcher ? SDLK_ESCAPE : SDLK_F1;
-            e.key.keysym.scancode = launcher ? SDL_SCANCODE_ESCAPE : SDL_SCANCODE_F1;
+            e.key.key = launcher ? SDLK_ESCAPE : SDLK_F1;
+            e.key.scancode = launcher ? SDL_SCANCODE_ESCAPE : SDL_SCANCODE_F1;
         }
 #endif
         if (combo_event(&e)) continue;   /* Quick save or Quick load on a gamepad combo: its last button goes no further */
@@ -2482,31 +2485,31 @@ int video_frame(void) {
            bind, it takes the input. In a text field Select's key is the field's (Backspace by default: it closed the menu
            while a bug report was being written) */
         if (!msr_overlay_capturing()) {
-            int key_toggle = (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) && (e.key.keysym.sym == SDLK_F1 ||
-                             (opt_select_layout == 2 && input_key_control(e.key.keysym.sym) == C_SELECT && !msr_overlay_typing()));
-            int pad_toggle = (e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_CONTROLLERBUTTONUP) && !g_input_none &&
-                             opt_select_layout == 2 && input_pad_control_now(e.cbutton.button) == C_SELECT;
+            int key_toggle = (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) && (e.key.key == SDLK_F1 ||
+                             (opt_select_layout == 2 && input_key_control(e.key.key) == C_SELECT && !msr_overlay_typing()));
+            int pad_toggle = (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) && !g_input_none &&
+                             opt_select_layout == 2 && input_pad_control_now(e.gbutton.button) == C_SELECT;
             if (key_toggle || pad_toggle) {
-                if (pad_toggle ? select_acts(e.cbutton.button, e.type == SDL_CONTROLLERBUTTONDOWN) : e.type == SDL_KEYDOWN && !e.key.repeat)
+                if (pad_toggle ? select_acts(e.gbutton.button, e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) : e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat)
                     msr_overlay_toggle();
                 continue;
             }
         }
-        if (e.type == SDL_CONTROLLERBUTTONDOWN && !g_input_none) pad_used(pad_of(e.cbutton.which));   /* the settings name its buttons too */
-        if (e.type == SDL_MOUSEMOTION) { e.motion.x = stereo_window_x(e.motion.x, ww); e.motion.y = stereo_window_y(e.motion.y, wh); }   /* stereo: in one eye's window */
-        else if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) { e.button.x = stereo_window_x(e.button.x, ww); e.button.y = stereo_window_y(e.button.y, wh); }
+        if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && !g_input_none) pad_used(pad_of(e.gbutton.which));   /* the settings name its buttons too */
+        if (e.type == SDL_EVENT_MOUSE_MOTION) { e.motion.x = stereo_window_x(e.motion.x, ww); e.motion.y = stereo_window_y(e.motion.y, wh); }   /* stereo: in one eye's window */
+        else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) { e.button.x = stereo_window_x(e.button.x, ww); e.button.y = stereo_window_y(e.button.y, wh); }
         if (msr_overlay_event(&e, msx, msy)) continue;
         if (msr_touch_controls_event(&e, ww, wh)) continue;   /* the on-screen touch controls (#110) */
-        if ((e.type == SDL_CONTROLLERBUTTONDOWN && !g_input_none) || (e.type == SDL_KEYDOWN && !e.key.repeat)) msr_touch_controls_other_input();
+        if ((e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && !g_input_none) || (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat)) msr_touch_controls_other_input();
         switch (e.type) {
-        case SDL_QUIT: return 0;
-        case SDL_CONTROLLERDEVICEADDED: case SDL_JOYDEVICEADDED: if (!g_input_none) pad_open(e.cdevice.which); break;
-        case SDL_CONTROLLERDEVICEREMOVED: {
-            SDL_GameController *c = pad_of(e.cdevice.which);
+        case SDL_EVENT_QUIT: return 0;
+        case SDL_EVENT_GAMEPAD_ADDED: case SDL_EVENT_JOYSTICK_ADDED: if (!g_input_none) pad_open(e.gdevice.which); break;
+        case SDL_EVENT_GAMEPAD_REMOVED: {
+            SDL_Gamepad *c = pad_of(e.gdevice.which);
             if (!c) break;
-            fprintf(stderr, "pwr: controller removed: %s\n", SDL_GameControllerName(c) ? SDL_GameControllerName(c) : "?");
+            fprintf(stderr, "pwr: controller removed: %s\n", SDL_GetGamepadName(c) ? SDL_GetGamepadName(c) : "?");
             for (int i = 0; i < MAX_PADS; i++) if (gcs[i] == c) gcs[i] = NULL;
-            SDL_GameControllerClose(c);
+            SDL_CloseGamepad(c);
             if (gc == c) {
                 gc = NULL; input_pad_stick(0, 0); input_pad_release();
                 for (int i = 0; i < MAX_PADS; i++) if (gcs[i]) { pad_used(gcs[i]); break; }
@@ -2514,47 +2517,47 @@ int video_frame(void) {
             }
             break;
         }
-        case SDL_JOYDEVICEREMOVED: if (joy && e.jdevice.which == joy_id) { fprintf(stderr, "pwr: controller removed: %s\n", SDL_JoystickName(joy) ? SDL_JoystickName(joy) : "?"); SDL_JoystickClose(joy); joy = NULL; input_pad_stick(0, 0); input_pad_release(); } break;
-        case SDL_CONTROLLERBUTTONDOWN: case SDL_CONTROLLERBUTTONUP: if (g_input_none) break;
+        case SDL_EVENT_JOYSTICK_REMOVED: if (joy && e.jdevice.which == joy_id) { fprintf(stderr, "pwr: controller removed: %s\n", SDL_GetJoystickName(joy) ? SDL_GetJoystickName(joy) : "?"); SDL_CloseJoystick(joy); joy = NULL; input_pad_stick(0, 0); input_pad_release(); } break;
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP: if (g_input_none) break;
             {   /* Samus Returns' touch navigation (T on the keyboard; L3 in menus until 2026-11-17, the user: "Remove the L3
                    stick pointer control. It's no longer needed": the D-pad reaches the touch screen's buttons); while on,
                    the D-pad moves, the menus' choosing button is the finger and their back button leaves (msr_pad_choose,
                    msr_pad_back: the bottom and right ones, a Nintendo pad's A and B; with the Nintendo menu layout, those
                    bound to the game's A and B) */
-                int c = e.cbutton.button, down = e.type == SDL_CONTROLLERBUTTONDOWN, choose = msr_pad_choose(), back = msr_pad_back();
+                int c = e.gbutton.button, down = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, choose = msr_pad_choose(), back = msr_pad_back();
                 if (msr_touch_active()) {
-                    if (down && c == SDL_CONTROLLER_BUTTON_DPAD_UP) msr_touch_step(0, -1);
-                    else if (down && c == SDL_CONTROLLER_BUTTON_DPAD_DOWN) msr_touch_step(0, 1);
-                    else if (down && c == SDL_CONTROLLER_BUTTON_DPAD_LEFT) msr_touch_step(-1, 0);
-                    else if (down && c == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) msr_touch_step(1, 0);
+                    if (down && c == SDL_GAMEPAD_BUTTON_DPAD_UP) msr_touch_step(0, -1);
+                    else if (down && c == SDL_GAMEPAD_BUTTON_DPAD_DOWN) msr_touch_step(0, 1);
+                    else if (down && c == SDL_GAMEPAD_BUTTON_DPAD_LEFT) msr_touch_step(-1, 0);
+                    else if (down && c == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) msr_touch_step(1, 0);
                     else if (c == choose) msr_touch_finger(down);
                     else if (down && c == back) msr_touch_close();
                     input_pad_sdl(c, down);   /* the pad's state stays true; the game sees none of it while blocked */
                     break;
                 }
             }
-            if (opt_select_layout == 1 && input_pad_control_now(e.cbutton.button) == C_SELECT) {
-                if (select_acts(e.cbutton.button, e.type == SDL_CONTROLLERBUTTONDOWN)) next_layout(); break; }
+            if (opt_select_layout == 1 && input_pad_control_now(e.gbutton.button) == C_SELECT) {
+                if (select_acts(e.gbutton.button, e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)) next_layout(); break; }
             {   /* ZL and ZR bound to a button: the triggers' taps */
-                int c = input_pad_control_now(e.cbutton.button);
-                if (c == C_ZL || c == C_ZR) { msr_trigger_hold(c == C_ZR, e.type == SDL_CONTROLLERBUTTONDOWN); if (e.type == SDL_CONTROLLERBUTTONDOWN) msr_trigger(c == C_ZR); break; }
+                int c = input_pad_control_now(e.gbutton.button);
+                if (c == C_ZL || c == C_ZR) { msr_trigger_hold(c == C_ZR, e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN); if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) msr_trigger(c == C_ZR); break; }
             }
-            input_pad_sdl(e.cbutton.button, e.type == SDL_CONTROLLERBUTTONDOWN); break;
-        case SDL_CONTROLLERAXISMOTION: if (!g_input_none) {
+            input_pad_sdl(e.gbutton.button, e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN); break;
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION: if (!g_input_none) {
             {   /* a stick pushed past half way or a trigger pulled: this pad is in use */
-                SDL_GameController *c = pad_of(e.caxis.which);
+                SDL_Gamepad *c = pad_of(e.gaxis.which);
                 const int s = pad_slot(c);
-                if (s >= 0 && e.caxis.axis < SDL_CONTROLLER_AXIS_MAX) gcs_axis[s][e.caxis.axis] = e.caxis.value;   /* (pad_axis) */
-                if (c && c != gc && (e.caxis.value > 16000 || e.caxis.value < -16000)) pad_used(c);
+                if (s >= 0 && e.gaxis.axis < SDL_GAMEPAD_AXIS_COUNT) gcs_axis[s][e.gaxis.axis] = e.gaxis.value;   /* (pad_axis) */
+                if (c && c != gc && (e.gaxis.value > 16000 || e.gaxis.value < -16000)) pad_used(c);
                 if (c && c != gc) break;   /* another pad's resting sticks are not read */
             }
             /* the triggers as buttons (#35), past the Controls tab's press point: through the bindings as the others. ZL
                and ZR (LT and RT by default, or any button) are the Morph Ball and the next beam, taps on the HUD
                (msr_trigger) on the press; bound to another control, a trigger is held as that button */
             static int trig[2];
-            if (e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT || e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) {
-                const int t = e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT, was = trig[t];
-                const int on = input_trigger_pulled(t, e.caxis.value, &trig[t]);
+            if (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+                const int t = e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, was = trig[t];
+                const int on = input_trigger_pulled(t, e.gaxis.value, &trig[t]);
                 if (on != was) {
                     const int button = t ? PAD_TRIGGER_RIGHT : PAD_TRIGGER_LEFT, c = input_pad_control_now(button);
                     if (c == C_ZL || c == C_ZR) { msr_trigger_hold(c == C_ZR, on); if (on) msr_trigger(c == C_ZR); }
@@ -2562,22 +2565,22 @@ int video_frame(void) {
                 }
             }
             else pad_axes(); } break;
-        case SDL_JOYBUTTONDOWN: case SDL_JOYBUTTONUP: if (!joy || g_input_none || e.jbutton.button >= 8) break;
-            if (opt_select_layout && e.jbutton.button == 6) { if (e.type == SDL_JOYBUTTONDOWN) { if (opt_select_layout == 2) msr_overlay_toggle(); else if (!msr_overlay_visible()) next_layout(); } break; }   /* raw pads: button 6 = Back/Select */
-            if (!msr_overlay_visible()) input_pad_button(e.jbutton.button, e.type == SDL_JOYBUTTONDOWN); break;
-        case SDL_JOYAXISMOTION: if (joy && !g_input_none && e.jaxis.which == joy_id) {
+        case SDL_EVENT_JOYSTICK_BUTTON_DOWN: case SDL_EVENT_JOYSTICK_BUTTON_UP: if (!joy || g_input_none || e.jbutton.button >= 8) break;
+            if (opt_select_layout && e.jbutton.button == 6) { if (e.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN) { if (opt_select_layout == 2) msr_overlay_toggle(); else if (!msr_overlay_visible()) next_layout(); } break; }   /* raw pads: button 6 = Back/Select */
+            if (!msr_overlay_visible()) input_pad_button(e.jbutton.button, e.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN); break;
+        case SDL_EVENT_JOYSTICK_AXIS_MOTION: if (joy && !g_input_none && e.jaxis.which == joy_id) {
                 if (e.jaxis.axis < joy_naxes) joy_axis[e.jaxis.axis] = e.jaxis.value;
                 pad_axes();
             } break;
-        case SDL_JOYHATMOTION: if (joy && !g_input_none) { input_pad_button(8, e.jhat.value & SDL_HAT_UP); input_pad_button(9, e.jhat.value & SDL_HAT_DOWN);
+        case SDL_EVENT_JOYSTICK_HAT_MOTION: if (joy && !g_input_none) { input_pad_button(8, e.jhat.value & SDL_HAT_UP); input_pad_button(9, e.jhat.value & SDL_HAT_DOWN);
                                                            input_pad_button(10, e.jhat.value & SDL_HAT_LEFT); input_pad_button(11, e.jhat.value & SDL_HAT_RIGHT); } break;
-        case SDL_KEYDOWN: case SDL_KEYUP:
-            if (e.type == SDL_KEYDOWN && !e.key.repeat) msr_input_device(0, 0);   /* the keyboard names the buttons now */
+        case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP:
+            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) msr_input_device(0, 0);   /* the keyboard names the buttons now */
             if (hotkey(&e.key)) break;
             {   /* Samus Returns' touch navigation: T toggles it (Tab is Start); while on, the circle pad's keys or the arrows
                    move, A's key or Enter is the finger, B's key or Escape leaves (the pad's layout: A on the right, B below) */
-                SDL_Keycode c = e.key.keysym.sym; int down = e.type == SDL_KEYDOWN, ctl = input_key_control(c);
-                if (c == SDLK_t && ctl < 0) { if (down && !e.key.repeat) msr_touch_toggle(); break; }
+                SDL_Keycode c = e.key.key; int down = e.type == SDL_EVENT_KEY_DOWN, ctl = input_key_control(c);
+                if (c == SDLK_T && ctl < 0) { if (down && !e.key.repeat) msr_touch_toggle(); break; }
                 if (msr_touch_active()) {
                     if (down && (c == SDLK_UP || ctl == C_CUP)) msr_touch_step(0, -1);
                     else if (down && (c == SDLK_DOWN || ctl == C_CDOWN)) msr_touch_step(0, 1);
@@ -2591,34 +2594,34 @@ int video_frame(void) {
             }
             if (e.key.repeat) break;
             {   /* ZL and ZR (Left Shift and C): the triggers' Morph Ball and next beam */
-                int c = input_key_control(e.key.keysym.sym);
-                if (c == C_ZL || c == C_ZR) { msr_trigger_hold(c == C_ZR, e.type == SDL_KEYDOWN); if (e.type == SDL_KEYDOWN) msr_trigger(c == C_ZR); break; }
+                int c = input_key_control(e.key.key);
+                if (c == C_ZL || c == C_ZR) { msr_trigger_hold(c == C_ZR, e.type == SDL_EVENT_KEY_DOWN); if (e.type == SDL_EVENT_KEY_DOWN) msr_trigger(c == C_ZR); break; }
             }
-            input_key(e.key.keysym.sym, e.type == SDL_KEYDOWN); break;
-        case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP: case SDL_MOUSEMOTION: {
-            if (e.type == SDL_MOUSEBUTTONDOWN) { if (e.button.which == SDL_TOUCH_MOUSEID) msr_input_touch(); else msr_input_device(0, 0); }
-            int down = e.type == SDL_MOUSEMOTION ? (e.motion.state & SDL_BUTTON_LMASK) != 0 : e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT;
-            int mx = e.type == SDL_MOUSEMOTION ? e.motion.x : e.button.x, my = e.type == SDL_MOUSEMOTION ? e.motion.y : e.button.y;
+            input_key(e.key.key, e.type == SDL_EVENT_KEY_DOWN); break;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: case SDL_EVENT_MOUSE_MOTION: {
+            if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) { if (e.button.which == SDL_TOUCH_MOUSEID) msr_input_touch(); else msr_input_device(0, 0); }
+            int down = e.type == SDL_EVENT_MOUSE_MOTION ? (e.motion.state & SDL_BUTTON_LMASK) != 0 : e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT;
+            int mx = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.x : e.button.x, my = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.y : e.button.y;
             int inside = rb.on && rb.w >= 1 && rb.h >= 1 && mx >= rb.x && mx < rb.x + rb.w && my >= rb.y && my < rb.y + rb.h;
             mouse.x = (float)mx; mouse.y = (float)my;
-            if (e.type == SDL_MOUSEMOTION) mouse.moved = now_s();
-            if (e.type != SDL_MOUSEMOTION) {   /* in play: the left button shoots (not on the bottom screen), the right one aims */
-                int dn = e.type == SDL_MOUSEBUTTONDOWN, play = msr_world_in_play();
+            if (e.type == SDL_EVENT_MOUSE_MOTION) mouse.moved = now_s();
+            if (e.type != SDL_EVENT_MOUSE_MOTION) {   /* in play: the left button shoots (not on the bottom screen), the right one aims */
+                int dn = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN, play = msr_world_in_play();
                 if (e.button.button == SDL_BUTTON_RIGHT) { mouse.aim = dn && play; break; }
                 if (e.button.button == SDL_BUTTON_LEFT && (mouse.fire || (dn && play && !inside))) { mouse.fire = dn; break; }
             }
-            if (e.type == SDL_MOUSEMOTION && (!down || mouse.fire)) break;
+            if (e.type == SDL_EVENT_MOUSE_MOTION && (!down || mouse.fire)) break;
             if (!rb.on || rb.w < 1 || rb.h < 1) { input_touch(0, -1, -1); break; }
-            if (e.type == SDL_MOUSEBUTTONDOWN && inside) bottom_click = 1;
+            if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && inside) bottom_click = 1;
             int fx, fy;   /* the pause screen fitted to the window: its pieces where they are drawn (msr/compositor.cpp) */
             if (effective_layout() == L_SINGLE && msr_panel_touch((float)mx, (float)my, (float)eye_ww, (float)eye_wh, &fx, &fy)) input_touch(down, fx, fy);
             else input_touch(down, (int)((mx - rb.x) * BOT_W / rb.w), (int)((my - rb.y) * SCR_H / rb.h));
             break; }
-        case SDL_MOUSEWHEEL: {   /* the wheel changes beams (down: the next, up: the one before), a notch at a time: each
+        case SDL_EVENT_MOUSE_WHEEL: {   /* the wheel changes beams (down: the next, up: the one before), a notch at a time: each
                                     is a tap on the HUD's beam slots (msr_trigger), which needs ~200 ms to land */
             static float acc; static double last;
             msr_input_device(0, 0);
-            float dy = e.wheel.preciseY;
+            float dy = e.wheel.y;
             if (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) dy = -dy;
             acc += dy;
             if (fabsf(acc) < 1.f) break;
@@ -2634,7 +2637,7 @@ int video_frame(void) {
     msr_touch_controls_frame(msr_touch_mode(), msr_overlay_visible(), ww, wh);   /* (#110, #114) */
     {   /* touch navigation: the left stick steps or glides; the game's input comes back once nothing is held */
         float sx = 0, sy = 0;
-        if (gc) { sx = pad_axis(gc, SDL_CONTROLLER_AXIS_LEFTX) / 32767.f; sy = -pad_axis(gc, SDL_CONTROLLER_AXIS_LEFTY) / 32767.f; }
+        if (gc) { sx = pad_axis(gc, SDL_GAMEPAD_AXIS_LEFTX) / 32767.f; sy = -pad_axis(gc, SDL_GAMEPAD_AXIS_LEFTY) / 32767.f; }
         if (fabsf(sx) < .25f) sx = 0; if (fabsf(sy) < .25f) sy = 0;
         msr_touch_frame(sx, sy, input_buttons() != 0 || input_stick_active());
     }
