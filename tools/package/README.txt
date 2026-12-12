@@ -97,9 +97,9 @@ parts from the emulator-based Samus Returns port are GPL 2.0 or later (LICENSE-G
 zstd, which reads compressed game files, is BSD (LICENSE-zstd.txt). shaderc, which compiles
 the game's vertex shaders for the graphics card, is Apache 2.0 (in the Windows zip:
 LICENSE-shaderc.txt).
-The macOS app also holds MoltenVK and shaderc (Apache 2.0), SDL 2 (zlib) and libpng (libpng
+The macOS app also holds MoltenVK and shaderc (Apache 2.0), SDL 3 (zlib) and libpng (libpng
 license), each with its license beside this file. The Android app holds shaderc (Apache 2.0)
-too, built from the Android NDK's copy, with SDL 2, libpng and zstd.
+too, built from the Android NDK's copy, with SDL 3, libpng and zstd.
 Dear ImGui and AMD FidelityFX FSR 1 are MIT. The Linux AppImage's bottom screen on a second
 panel is MHGU Recomp's (MIT, LICENSE-MHGU-Recomp.txt) and Azahar's (GPL 2.0 or later).
 Metroid: Samus Returns belongs to Nintendo; this program contains none of it.

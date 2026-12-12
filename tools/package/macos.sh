@@ -3,7 +3,7 @@
 #   tools/package/macos.sh [build folder]
 # Needs: Xcode's command line tools, cmake, ninja, glslc or glslangValidator (Homebrew: cmake ninja shaderc), and these,
 # built for macOS 13 (the app's minimum: Homebrew's own libraries are built for the Mac they are installed on):
-#   MSR_SDL2_SOURCE  SDL 2's source (built statically; the emulator-based build's externals/sdl2/SDL is one)
+#   MSR_SDL3_SOURCE  SDL 3's source (built statically; its release tarball, unpacked)
 #   MSR_ZSTD_SOURCE  zstd's source (its decoder built statically; the emulator-based build's externals/zstd)
 #   MSR_PNG_SOURCE   libpng's source (built statically; zlib is the system's)
 #   MOLTENVK         MoltenVK's release folder (KhronosGroup/MoltenVK's MoltenVK-macos.tar, unpacked: MoltenVK/), whose
@@ -19,7 +19,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 build="${1:-$root/build-macos-release}"
 jobs="${MSR_JOBS:-$(sysctl -n hw.ncpu)}"
 min=13.0
-: "${MSR_SDL2_SOURCE:?set MSR_SDL2_SOURCE (SDL 2 source folder)}"
+: "${MSR_SDL3_SOURCE:?set MSR_SDL3_SOURCE (SDL 3 source folder)}"
 : "${MSR_ZSTD_SOURCE:?set MSR_ZSTD_SOURCE (zstd source folder)}"
 : "${MSR_PNG_SOURCE:?set MSR_PNG_SOURCE (libpng source folder)}"
 : "${MOLTENVK:?set MOLTENVK (MoltenVK release folder)}"
@@ -38,7 +38,7 @@ glslc="$(command -v glslc || true)"; glslang=
 
 cmake -S "$root/native" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=$min \
       -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-      -DMSR_SDL2_SOURCE="$MSR_SDL2_SOURCE" -DMSR_ZSTD_SOURCE="$MSR_ZSTD_SOURCE" -DMSR_PNG_SOURCE="$MSR_PNG_SOURCE" \
+      -DMSR_SDL3_SOURCE="$MSR_SDL3_SOURCE" -DMSR_ZSTD_SOURCE="$MSR_ZSTD_SOURCE" -DMSR_PNG_SOURCE="$MSR_PNG_SOURCE" \
       -DVulkan_LIBRARY="$mvk_lib" -DVulkan_INCLUDE_DIR="$mvk_include" -DCMAKE_IGNORE_PREFIX_PATH="/opt/homebrew;/usr/local" \
       ${glslc:+-DGLSLC="$glslc"} ${glslang:+-DGLSLANG="$glslang"}
 ninja -C "$build" -j "$jobs" msr-native
@@ -80,7 +80,7 @@ cp "$root/externals/msr-imgui/LICENSE.txt" "$c/Resources/doc/LICENSE-Dear-ImGui.
 cp "$root/native/runtime/shaders/fsr/LICENSE-AMD-FidelityFX.txt" "$c/Resources/doc/"
 cp "$MSR_ZSTD_SOURCE/LICENSE" "$c/Resources/doc/LICENSE-zstd.txt"
 cp "$MSR_PNG_SOURCE/LICENSE" "$c/Resources/doc/LICENSE-libpng.txt"
-cp "$MSR_SDL2_SOURCE/LICENSE.txt" "$c/Resources/doc/LICENSE-SDL2.txt"
+cp "$MSR_SDL3_SOURCE/LICENSE.txt" "$c/Resources/doc/LICENSE-SDL3.txt"
 cp "$MOLTENVK/LICENSE" "$c/Resources/doc/LICENSE-MoltenVK.txt"
 cp "$SHADERC_LICENSE" "$c/Resources/doc/LICENSE-shaderc.txt"
 # the icon: tools/package/msr-native.png (512 x 512) at the sizes an .icns holds

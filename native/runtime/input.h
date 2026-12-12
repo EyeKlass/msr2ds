@@ -4,7 +4,7 @@
 #include "kernel.h"
 void input_bind(KObject *mem, KObject *pad0);   /* hid:USER GetIPCHandles created these */
 void input_key(int sdl_keycode, int down);       /* through the bindings below */
-void input_pad_sdl(int sdl_button, int down);   /* a game controller's button (SDL_GameControllerButton), through the bindings */
+void input_pad_sdl(int sdl_button, int down);   /* a game controller's button (SDL_GamepadButton), through the bindings */
 /* The bindings (the settings overlay's Controls tab): the 3DS buttons in its order, then the circle pad's four directions
    (keys or pad buttons; the left stick and the arrows move it too), a key and a pad button each (-1: none) */
 enum { C_A, C_B, C_X, C_Y, C_L, C_R, C_ZL, C_ZR, C_START, C_SELECT, C_UP, C_DOWN, C_LEFT, C_RIGHT,
@@ -29,7 +29,7 @@ void input_bind_pad(int c, int sdl_button);
 /* Gamepad combos for the settings' Quick save and Quick load: the buttons held together, a bit each (input_combo_bit),
    0 for none; video.c sets them off in play */
 enum { COMBO_SAVE, COMBO_LOAD, COMBO_COUNT };
-unsigned input_combo_bit(int sdl_button);        /* an SDL_GameControllerButton or PAD_TRIGGER_*: its bit (0: none) */
+unsigned input_combo_bit(int sdl_button);        /* an SDL_GamepadButton or PAD_TRIGGER_*: its bit (0: none) */
 unsigned input_combo(int which);
 void input_set_combo(int which, unsigned mask);  /* taken from the other one if it had the same */
 void input_combo_text(int which, char *buf, size_t n);   /* "Back + LB", "" for none */

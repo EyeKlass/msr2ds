@@ -15,7 +15,7 @@
 // floats: its middle is where the finger lands in the left part of the screen. A button is held for 60 ms at least: a
 // short tap whose down and up one slow frame reads together would otherwise never reach the game.
 // PWR_TOUCH_MOUSE=1 (tests on a PC): the left mouse button is a finger, and Auto shows them.
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -160,25 +160,25 @@ extern "C" int msr_touch_controls_event(const SDL_Event* e, int window_w, int wi
     SDL_FingerID id = 0;
     float x = 0, y = 0;
     int type = 0;   // 1 down, 2 motion, 3 up
-    if (e->type == SDL_FINGERDOWN || e->type == SDL_FINGERMOTION || e->type == SDL_FINGERUP) {
-        id = e->tfinger.fingerId + 1;
+    if (e->type == SDL_EVENT_FINGER_DOWN || e->type == SDL_EVENT_FINGER_MOTION || e->type == SDL_EVENT_FINGER_UP) {
+        id = e->tfinger.fingerID + 1;
         x = e->tfinger.x; y = e->tfinger.y;
-        type = e->type == SDL_FINGERDOWN ? 1 : e->type == SDL_FINGERMOTION ? 2 : 3;
+        type = e->type == SDL_EVENT_FINGER_DOWN ? 1 : e->type == SDL_EVENT_FINGER_MOTION ? 2 : 3;
         if (type == 1) touched = true;
-    } else if (e->type == SDL_MOUSEBUTTONDOWN || e->type == SDL_MOUSEBUTTONUP || e->type == SDL_MOUSEMOTION) {
-        const bool from_touch = (e->type == SDL_MOUSEMOTION ? e->motion.which : e->button.which) == SDL_TOUCH_MOUSEID;
+    } else if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP || e->type == SDL_EVENT_MOUSE_MOTION) {
+        const bool from_touch = (e->type == SDL_EVENT_MOUSE_MOTION ? e->motion.which : e->button.which) == SDL_TOUCH_MOUSEID;
         if (from_touch) {   // SDL's mouse from a finger: not the touch controls' own, unless that finger is theirs
             for (const Finger& f : fingers) if (f.on >= 0 && f.used) return 1;
             return 0;
         }
         if (!MouseTest() || window_w <= 0 || window_h <= 0) return 0;
         id = 1000;   // the mouse as a finger (PWR_TOUCH_MOUSE)
-        const int mx = e->type == SDL_MOUSEMOTION ? e->motion.x : e->button.x, my = e->type == SDL_MOUSEMOTION ? e->motion.y : e->button.y;
+        const int mx = e->type == SDL_EVENT_MOUSE_MOTION ? e->motion.x : e->button.x, my = e->type == SDL_EVENT_MOUSE_MOTION ? e->motion.y : e->button.y;
         x = static_cast<float>(mx) / static_cast<float>(window_w);
         y = static_cast<float>(my) / static_cast<float>(window_h);
-        if (e->type == SDL_MOUSEBUTTONDOWN && e->button.button == SDL_BUTTON_LEFT) { type = 1; touched = true; }
-        else if (e->type == SDL_MOUSEBUTTONUP && e->button.button == SDL_BUTTON_LEFT) type = 3;
-        else if (e->type == SDL_MOUSEMOTION && (e->motion.state & SDL_BUTTON_LMASK)) type = 2;
+        if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN && e->button.button == SDL_BUTTON_LEFT) { type = 1; touched = true; }
+        else if (e->type == SDL_EVENT_MOUSE_BUTTON_UP && e->button.button == SDL_BUTTON_LEFT) type = 3;
+        else if (e->type == SDL_EVENT_MOUSE_MOTION && (e->motion.state & SDL_BUTTON_LMASK)) type = 2;
         else return 0;
     } else {
         return 0;
@@ -233,7 +233,7 @@ static void TestFingers() {
         const double at = std::strtod(p, &end);
         if (end == p || *end != ':') return;
         p = end + 1;
-        const int type = !std::strncmp(p, "down", 4) ? SDL_FINGERDOWN : !std::strncmp(p, "move", 4) ? SDL_FINGERMOTION : SDL_FINGERUP;
+        const int type = !std::strncmp(p, "down", 4) ? SDL_EVENT_FINGER_DOWN : !std::strncmp(p, "move", 4) ? SDL_EVENT_FINGER_MOTION : SDL_EVENT_FINGER_UP;
         while (*p && *p != ':' && *p != ',') ++p;
         float x = 0, y = 0;
         long finger = 0;
@@ -247,14 +247,14 @@ static void TestFingers() {
         next = index + 1;
         SDL_Event e{};
         e.type = static_cast<Uint32>(type);
-        e.tfinger.touchId = 1;
-        e.tfinger.fingerId = finger;
+        e.tfinger.touchID = 1;
+        e.tfinger.fingerID = finger;
         e.tfinger.x = x;
         e.tfinger.y = y;
         e.tfinger.pressure = 1.f;
         SDL_PushEvent(&e);
         std::fprintf(stderr, "test: PWR_TEST_TOUCH_CONTROLS: finger %ld %s at %.3f,%.3f\n", finger,
-                     type == SDL_FINGERDOWN ? "down" : type == SDL_FINGERMOTION ? "moves" : "up", x, y);
+                     type == SDL_EVENT_FINGER_DOWN ? "down" : type == SDL_EVENT_FINGER_MOTION ? "moves" : "up", x, y);
     }
 }
 

@@ -10,11 +10,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <SDL.h>
-#include <SDL_vulkan.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
 #ifdef __ANDROID__
 #include <dlfcn.h>
-#include <SDL_syswm.h>
+#include <SDL3/SDL_video.h>
 #include <vulkan/vulkan_android.h>
 #include "android.h"
 #endif
@@ -100,22 +100,21 @@ int msr_vk_load(const char *driver, char *why, size_t why_n) {
     return 0;
 }
 
-/* The window's surface, as SDL_Vulkan_CreateSurface (SDL_TRUE when made; else SDL_GetError says why) */
-SDL_bool msr_vk_surface(SDL_Window *win, VkInstance inst, VkSurfaceKHR *surf) {
+/* The window's surface, as SDL_Vulkan_CreateSurface (true when made; else SDL_GetError says why) */
+bool msr_vk_surface(SDL_Window *win, VkInstance inst, VkSurfaceKHR *surf) {
 #ifdef __ANDROID__
     if (custom) {
-        SDL_SysWMinfo info; SDL_VERSION(&info.version);
-        if (!SDL_GetWindowWMInfo(win, &info)) return SDL_FALSE;
-        if (!info.info.android.window) { SDL_SetError("the window has no surface yet"); return SDL_FALSE; }
+        struct ANativeWindow *window = (struct ANativeWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(win), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
+        if (!window) { SDL_SetError("the window has no surface yet"); return false; }
         PFN_vkCreateAndroidSurfaceKHR create = (PFN_vkCreateAndroidSurfaceKHR)vkGetInstanceProcAddr(inst, "vkCreateAndroidSurfaceKHR");
-        if (!create) { SDL_SetError("the GPU driver has no vkCreateAndroidSurfaceKHR"); return SDL_FALSE; }
-        VkAndroidSurfaceCreateInfoKHR ci = { .sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, .window = info.info.android.window };
+        if (!create) { SDL_SetError("the GPU driver has no vkCreateAndroidSurfaceKHR"); return false; }
+        VkAndroidSurfaceCreateInfoKHR ci = { .sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, .window = window };
         const VkResult r = create(inst, &ci, NULL, surf);
-        if (r != VK_SUCCESS) { SDL_SetError("vkCreateAndroidSurfaceKHR failed (%d)", (int)r); return SDL_FALSE; }
-        return SDL_TRUE;
+        if (r != VK_SUCCESS) { SDL_SetError("vkCreateAndroidSurfaceKHR failed (%d)", (int)r); return false; }
+        return true;
     }
 #endif
-    return SDL_Vulkan_CreateSurface(win, inst, surf);
+    return SDL_Vulkan_CreateSurface(win, inst, NULL, surf);
 }
 
 /* Vulkan 1.3's functions the renderer calls (as vk13_load.c has them without volk): volkLoadDevice loaded the core

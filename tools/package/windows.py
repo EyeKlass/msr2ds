@@ -3,7 +3,7 @@
   python tools/package/windows.py [build folder]      (default: build; MSYS2 UCRT64 in C:/msys64)
 
 The zip holds msr-native.exe, msr-native-direct.exe (the game without the launcher), the MSYS2 libraries it needs
-(SDL2, libpng, zlib, the GCC runtime, shaderc: the vertex shader compiler), recomp/ (the recompiler that builds the native code from the player's dump:
+(SDL3, libpng, zlib, the GCC runtime, shaderc: the vertex shader compiler), recomp/ (the recompiler that builds the native code from the player's dump:
 tools/msr/recomp/bundle_files.txt, same layout), README.txt and the licenses. No game code or data: the player's dump, the code made from it, saves and settings all
 go in the user folder the program makes beside itself.
 """
@@ -38,7 +38,7 @@ def main():
     subprocess.run([str(MSYS / 'ucrt64/bin/strip.exe'), '-s', str(out / exe.name)], check=True, env=env)
     ldd = subprocess.run([str(MSYS / 'usr/bin/ldd.exe'), str(exe)], capture_output=True, text=True, check=True, env=env).stdout
     dlls = sorted({m.group(1) for m in re.finditer(r'=> /ucrt64/bin/(\S+\.dll)', ldd, re.I)})
-    if not {'SDL2.dll', 'libstdc++-6.dll'} <= set(dlls):
+    if not {'SDL3.dll', 'libstdc++-6.dll'} <= set(dlls):
         sys.exit(f'unexpected libraries: {dlls}')
     for dll in dlls:
         shutil.copy2(MSYS / 'ucrt64/bin' / dll, out / dll)

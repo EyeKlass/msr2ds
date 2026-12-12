@@ -32,8 +32,8 @@
 #include "recomp_saves/recomp_saves_c.h"
 #include "vk_diag.h"
 #include "tex_budget.h"
-#include <SDL_filesystem.h>
-#include <SDL_messagebox.h>
+#include <SDL3/SDL_filesystem.h>
+#include <SDL3/SDL_messagebox.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -62,8 +62,8 @@
 #endif
 #ifdef __ANDROID__
 #include "android.h"
-#include <SDL_hints.h>
-#include <SDL_main.h>   /* main is SDL_main there, which SDL's Java side runs (android_main below) */
+#include <SDL3/SDL_hints.h>
+#include <SDL3/SDL_main.h>   /* main is SDL_main there, which SDL's Java side runs (android_main below) */
 #endif
 
 int g_input_none, g_mute;
@@ -1016,10 +1016,9 @@ int main(int argc, char **argv) {
         char msr_dir[4096], user_dir[4096];
         folder_of(settings, msr_dir, sizeof msr_dir);
         snprintf(user_dir, sizeof user_dir, "%s..", msr_dir[0] ? msr_dir : "./");
-        char *base = SDL_GetBasePath();
+        const char *base = SDL_GetBasePath();
         msr_mods_init(user_dir, settings, base ? base : "");
         msr_report_game_start(user_dir);   /* the menu's REPORT tab and Discord button (msr/launcher.cpp) */
-        if (base) SDL_free(base);
         msr_mods_boot(packs_given);
     }
     {   /* code the module lacks goes beside the settings, where the launcher's next build of the native code reads it; the

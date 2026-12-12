@@ -13,7 +13,7 @@
  * (unless --mute; PWR_DSP_WAV=<file> writes the mix to a WAV file even when muted). No DSP delay/reverb effects, no source filters. Structure layout: see Azahar audio_core/hle/shared_memory.h (read only). */
 #include "kernel.h"
 #include "gpu.h"
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -219,7 +219,7 @@ static int16_t ring[RING][2];
 static volatile unsigned rhead, rtail;   /* produced / consumed, free-running */
 static volatile unsigned a_underruns, a_dropped;   /* device ran dry while playing / frames skipped because the device fell behind */
 static volatile unsigned a_taken, a_skips;         /* frames the device asked for / times it skipped ahead */
-static SDL_AudioDeviceID adev;
+static SDL_AudioStream *astream;   /* SDL's, on the system's output (it follows the system to another one) */
 static FILE *wavf; static uint32_t wav_frames;
 
 #define PREFILL 1600                     /* frames (~50 ms) collected before playback starts or resumes after an underrun */
@@ -228,8 +228,9 @@ static FILE *wavf; static uint32_t wav_frames;
 #define FADE 256u
 static volatile float volume = 1.f;   /* the settings overlay's Volume (--volume) */
 void dsp_set_volume(float v) { volume = v < 0 ? 0 : v > 1 ? 1 : v; }
-static void audio_cb(void *u, Uint8 *stream, int len) {
-    (void)u; int16_t *o = (int16_t *)stream; int n = len / 4; static int playing; const float g = volume;
+#define BLOCK 512                        /* frames given to SDL at a time (16 ms) */
+static void audio_block(int16_t *o, int n) {
+    static int playing; const float g = volume;
     {   /* PWR_AUDIO_LATE=<n>:<ms> (a test): every n-th call that much late, as with a device whose signals come unevenly */
         static int every = -1, ms, k; if (every < 0) { const char *e = getenv("PWR_AUDIO_LATE"); every = 0; if (e && sscanf(e, "%d:%d", &every, &ms) != 2) every = 0; }
         if (every > 0 && ++k % every == 0) SDL_Delay((Uint32)ms);
@@ -250,6 +251,17 @@ static void audio_cb(void *u, Uint8 *stream, int len) {
     }
 }
 
+/* SDL's audio thread wants `more` bytes: whole blocks of them, as its devices asked with SDL 2 (a small output's 170
+   frames could never be faded over, above) */
+static void SDLCALL audio_cb(void *u, SDL_AudioStream *stream, int more, int total) {
+    (void)u; (void)total;
+    static int16_t block[BLOCK][2];
+    for (; more > 0; more -= (int)sizeof block) {
+        audio_block(&block[0][0], BLOCK);
+        SDL_PutAudioStreamData(stream, block, (int)sizeof block);
+    }
+}
+
 void dsp_close_wav(void) {   /* also main.c, which ends without atexit on Linux */
     if (!wavf) return;
     uint32_t data = wav_frames * 4, rate = 32728, br = rate * 4, v;
@@ -264,7 +276,7 @@ void dsp_close_wav(void) {   /* also main.c, which ends without atexit on Linux 
  * choppy, and half a second late once the ring was full. SDL's DirectSound output keeps up in that test. A device that
  * takes under 97% in two of three seconds is opened again through it, and the settings keep that ([native]
  * audio_directsound; overlay_host.cpp). One that is gone (a headset switched off, a TV asleep) is SDL's to bring back, and if
- * none opens, it is tried again every 3 s. PWR_AUDIO_STAY=1: never; SDL_AUDIODRIVER set (the tests' dummy) neither. */
+ * none opens, it is tried again every 3 s. PWR_AUDIO_STAY=1: never; SDL_AUDIO_DRIVER set (the tests' dummy) neither. */
 static volatile int a_direct;                       /* 1: DirectSound */
 static volatile int a_direct_new;                   /* chosen in this session, not saved yet */
 void dsp_set_directsound(int on) { a_direct = on; }
@@ -273,10 +285,10 @@ static void audio_open_device(int quiet);
 static void audio_watch(double now) {               /* the DSP clock's thread, every tick */
 #ifdef _WIN32
     static double t0, tried; static unsigned taken0, hist; static int stay = -1;
-    if (stay < 0) stay = getenv("PWR_AUDIO_STAY") != NULL || (getenv("SDL_AUDIODRIVER") && !getenv("PWR_AUDIO_LATE"));
-    if (!adev && tried && now - tried > 3) { tried = now; audio_open_device(1); t0 = 0; }
-    if (!adev || a_direct || stay) return;
-    if (SDL_GetAudioDeviceStatus(adev) != SDL_AUDIO_PLAYING) { t0 = 0; return; }
+    if (stay < 0) stay = getenv("PWR_AUDIO_STAY") != NULL || (getenv("SDL_AUDIO_DRIVER") && !getenv("PWR_AUDIO_LATE"));
+    if (!astream && tried && now - tried > 3) { tried = now; audio_open_device(1); t0 = 0; }
+    if (!astream || a_direct || stay) return;
+    if (SDL_AudioStreamDevicePaused(astream)) { t0 = 0; return; }
     if (!t0 || now - t0 > 3) { t0 = now; taken0 = a_taken; hist = 0; return; }   /* (just opened; the PC slept) */
     if (now - t0 < 1) return;
     const double part = (a_taken - taken0) / ((now - t0) * 32728.0);
@@ -284,9 +296,9 @@ static void audio_watch(double now) {               /* the DSP clock's thread, e
     hist = (hist << 1 | (part < 0.97)) & 7u;
     if (hist != 3u && hist != 5u && hist != 6u && hist != 7u) return;
     fprintf(stderr, "pwr: audio: the output took %.0f%% of the sound in the last second (late again and again): opening it again through DirectSound\n", part * 100);
-    SDL_AudioDeviceID was = adev; adev = 0; SDL_CloseAudioDevice(was); SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    SDL_AudioStream *was = astream; astream = NULL; SDL_DestroyAudioStream(was); SDL_QuitSubSystem(SDL_INIT_AUDIO);
     a_direct = 1; tried = now; audio_open_device(0);
-    if (adev) a_direct_new = 1;
+    if (astream) a_direct_new = 1;
     else { a_direct = 0; stay = 1; audio_open_device(0); }   /* (no DirectSound: as it was) */
 #else
     (void)now;
@@ -302,28 +314,32 @@ static void audio_open(void) {
     }
     if (g_mute) {   /* PWR_DSP_DUMMY_TEST=1: exercise the SDL path while muted, on SDL's dummy driver (cannot make a sound) */
         if (!getenv("PWR_DSP_DUMMY_TEST")) return;
-        SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
+        SDL_setenv_unsafe("SDL_AUDIO_DRIVER", "dummy", 1);
     }
     audio_open_device(0);
-    if (!adev && a_direct) { a_direct = 0; audio_open_device(0); }
+    if (!astream && a_direct) { a_direct = 0; audio_open_device(0); }
 }
 static void audio_open_device(int quiet) {
 #ifdef _WIN32
-    SDL_SetHint(SDL_HINT_AUDIODRIVER, a_direct ? "directsound" : NULL);   /* (SDL_AUDIODRIVER in the environment goes first) */
+    SDL_SetHint(SDL_HINT_AUDIO_DRIVER, a_direct ? "directsound" : NULL);   /* (SDL_AUDIO_DRIVER in the environment goes first) */
 #endif
-    if (SDL_InitSubSystem(SDL_INIT_AUDIO)) { if (!quiet) fprintf(stderr, "dsp: SDL audio: %s\n", SDL_GetError()); return; }
-    SDL_AudioSpec want = { .freq = 32728, .format = AUDIO_S16SYS, .channels = 2, .samples = 512, .callback = audio_cb }, got;
-    adev = SDL_OpenAudioDevice(NULL, 0, &want, &got, 0);
-    if (!adev) { if (!quiet) fprintf(stderr, "dsp: SDL_OpenAudioDevice: %s\n", SDL_GetError()); SDL_QuitSubSystem(SDL_INIT_AUDIO); return; }
-    SDL_PauseAudioDevice(adev, 0);
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "512");   /* (the device's own rate; what it takes at once) */
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { if (!quiet) fprintf(stderr, "dsp: SDL audio: %s\n", SDL_GetError()); return; }
+    const SDL_AudioSpec want = { .freq = 32728, .format = SDL_AUDIO_S16, .channels = 2 };
+    SDL_AudioStream *st = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want, audio_cb, NULL);
+    if (!st || !SDL_ResumeAudioStreamDevice(st)) {
+        if (!quiet) fprintf(stderr, "dsp: SDL_OpenAudioDeviceStream: %s\n", SDL_GetError());
+        if (st) SDL_DestroyAudioStream(st);
+        SDL_QuitSubSystem(SDL_INIT_AUDIO); return;
+    }
+    astream = st;
     {   /* and the system's output it plays on, for the log (2026-11-19: which device, and as how many channels) */
-        char *name = NULL; SDL_AudioSpec dev; memset(&dev, 0, sizeof dev);
-        const int known = SDL_GetDefaultAudioInfo(&name, &dev, 0) == 0;
-        fprintf(stderr, "pwr: audio output opened (%d Hz, %d channels, %d-frame buffer; SDL's %s driver) on %s", got.freq, got.channels, got.samples,
-                SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?", known && name ? name : "the system's default output");
-        if (known) fprintf(stderr, " (the device: %d Hz, %d channels)", dev.freq, dev.channels);
+        const SDL_AudioDeviceID dev = SDL_GetAudioStreamDevice(st); SDL_AudioSpec is; int frames = 0; memset(&is, 0, sizeof is);
+        const char *name = SDL_GetAudioDeviceName(dev), *driver = SDL_GetCurrentAudioDriver();
+        fprintf(stderr, "pwr: audio output opened (%d Hz, %d channels; SDL's %s driver) on %s", want.freq, want.channels, driver ? driver : "?",
+                name ? name : "the system's default output");
+        if (SDL_GetAudioDeviceFormat(dev, &is, &frames)) fprintf(stderr, " (the device: %d Hz, %d channels, %d-frame buffer)", is.freq, is.channels, frames);
         fputc('\n', stderr);
-        SDL_free(name);
     }
 }
 unsigned dsp_underruns(void) { return a_underruns + a_skips; }   /* main.c's stats: a gap in the sound since the last block */
@@ -337,7 +353,7 @@ static void audio_push(const float vol[3]) {
         out[k][c] = (int16_t)v;
     }
     if (wavf) { fwrite(out, 4, 160, wavf); wav_frames += 160; }
-    if (adev) {
+    if (astream) {
         for (int k = 0; k < 160; k++) {
             if (rhead - rtail >= RING) { a_dropped += 160 - (unsigned)k; break; }   /* the device stands still: drop */
             ring[rhead % RING][0] = out[k][0]; ring[rhead % RING][1] = out[k][1]; rhead++;
@@ -347,7 +363,7 @@ static void audio_push(const float vol[3]) {
 
 /* one line for the 2 s stats block when sound is playing: an underrun is a gap (a click) on the user's device */
 void dsp_stats(void) {
-    if (adev) fprintf(stderr, "pwr: audio ring fill %u frames, underruns %u, dropped %u in %u skips\n", rhead - rtail, a_underruns, a_dropped, a_skips);
+    if (astream) fprintf(stderr, "pwr: audio ring fill %u frames, underruns %u, dropped %u in %u skips\n", rhead - rtail, a_underruns, a_dropped, a_skips);
 }
 
 /* host tick, called every 160 / 32728 s by the audio thread (below) */
@@ -426,7 +442,7 @@ static void *dsp_clock(void *arg) {
         /* with a sound device, its clock sets the pace: run up to 5% fast or slow to keep the ring near TARGET_FILL (our timer and
            the device's crystal drift apart, and a ring that runs dry is a ~50 ms gap, heard as a click) */
         double adj = 0;
-        if (adev) {
+        if (astream) {
             fill += ((double)(rhead - rtail) - fill) * 0.01;
             adj = (fill - TARGET_FILL) / TARGET_FILL * 0.1; adj = adj > 0.05 ? 0.05 : adj < -0.05 ? -0.05 : adj;
         }

@@ -248,12 +248,12 @@ int vgl_init(SDL_Window *window, char *err, size_t err_size) {
 }
 
 /* pica_gl.c, on the GX worker: the renderer's context current there. 0 ok. */
-int vgl_renderer_bind(void) { if (!pica_ctx || SDL_GL_MakeCurrent(win, pica_ctx)) return -1; pica_bound = 1; return 0; }
+int vgl_renderer_bind(void) { if (!pica_ctx || !SDL_GL_MakeCurrent(win, pica_ctx)) return -1; pica_bound = 1; return 0; }
 /* pica_gl.c's compile thread: the compiles' context current there. 0 ok. */
-int vgl_compiler_bind(void) { if (!compile_ctx || SDL_GL_MakeCurrent(win, compile_ctx)) return -1; compile_bound = 1; return 0; }
+int vgl_compiler_bind(void) { if (!compile_ctx || !SDL_GL_MakeCurrent(win, compile_ctx)) return -1; compile_bound = 1; return 0; }
 
 void vgl_swap_interval(int interval) {
-    if (ctx && SDL_GL_SetSwapInterval(interval) && interval) fprintf(stderr, "video: OpenGL swap interval %d: %s\n", interval, SDL_GetError());
+    if (ctx && !SDL_GL_SetSwapInterval(interval) && interval) fprintf(stderr, "video: OpenGL swap interval %d: %s\n", interval, SDL_GetError());
 }
 
 void vgl_frame(const VglFrame *f) {
@@ -329,8 +329,8 @@ void vgl_shutdown(void) {
     if (!ctx) return;
     if (overlay_up) msr_overlay_shutdown();
     overlay_up = 0;
-    if (pica_ctx && !pica_bound) SDL_GL_DeleteContext(pica_ctx);   /* (once bound, it stays: the GX worker may still use it) */
-    if (compile_ctx && !compile_bound) SDL_GL_DeleteContext(compile_ctx);
+    if (pica_ctx && !pica_bound) SDL_GL_DestroyContext(pica_ctx);   /* (once bound, it stays: the GX worker may still use it) */
+    if (compile_ctx && !compile_bound) SDL_GL_DestroyContext(compile_ctx);
     pica_ctx = compile_ctx = NULL;
-    SDL_GL_DeleteContext(ctx); ctx = NULL;
+    SDL_GL_DestroyContext(ctx); ctx = NULL;
 }

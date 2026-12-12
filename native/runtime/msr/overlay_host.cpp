@@ -3,7 +3,7 @@
 // its actions are applied here: display and sound through video.c, main.c and dsp.c, the controls through input.c's
 // bindings (saved in settings.ini [native_controls]), the mods and texture packs through mods.cpp, as the launcher
 // does. Display and sound changes are also written to settings.ini [native] for the launcher to take over.
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <imgui.h>
 #include <vulkan/vulkan.h>
 #include <atomic>
@@ -325,7 +325,7 @@ void ApplyEmulator(const MSR::EmulatorSettings& e) {
 }
 
 ImGuiKey KeyOf(SDL_Keycode k) {
-    if (k >= SDLK_a && k <= SDLK_z) return static_cast<ImGuiKey>(ImGuiKey_A + (k - SDLK_a));
+    if (k >= SDLK_A && k <= SDLK_Z) return static_cast<ImGuiKey>(ImGuiKey_A + (k - SDLK_A));
     if (k >= SDLK_0 && k <= SDLK_9) return static_cast<ImGuiKey>(ImGuiKey_0 + (k - SDLK_0));
     if (k >= SDLK_F1 && k <= SDLK_F12) return static_cast<ImGuiKey>(ImGuiKey_F1 + (k - SDLK_F1));
     switch (k) {
@@ -365,28 +365,28 @@ ImGuiKey PadKeyOf(int button) {
     if (button == choose) return ImGuiKey_GamepadFaceRight;
     if (button == back) return ImGuiKey_GamepadFaceDown;
     switch (button) {
-    case SDL_CONTROLLER_BUTTON_A:
-    case SDL_CONTROLLER_BUTTON_B: return ImGuiKey_None;
-    case SDL_CONTROLLER_BUTTON_X: return ImGuiKey_GamepadFaceLeft;
-    case SDL_CONTROLLER_BUTTON_Y: return ImGuiKey_GamepadFaceUp;
-    case SDL_CONTROLLER_BUTTON_START: return ImGuiKey_GamepadStart;
-    case SDL_CONTROLLER_BUTTON_BACK: return ImGuiKey_GamepadBack;
-    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return ImGuiKey_GamepadL1;
-    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return ImGuiKey_GamepadR1;
-    case SDL_CONTROLLER_BUTTON_LEFTSTICK: return ImGuiKey_GamepadL3;
-    case SDL_CONTROLLER_BUTTON_RIGHTSTICK: return ImGuiKey_GamepadR3;
-    case SDL_CONTROLLER_BUTTON_DPAD_UP: return ImGuiKey_GamepadDpadUp;
-    case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return ImGuiKey_GamepadDpadDown;
-    case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return ImGuiKey_GamepadDpadLeft;
-    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return ImGuiKey_GamepadDpadRight;
+    case SDL_GAMEPAD_BUTTON_SOUTH:
+    case SDL_GAMEPAD_BUTTON_EAST: return ImGuiKey_None;
+    case SDL_GAMEPAD_BUTTON_WEST: return ImGuiKey_GamepadFaceLeft;
+    case SDL_GAMEPAD_BUTTON_NORTH: return ImGuiKey_GamepadFaceUp;
+    case SDL_GAMEPAD_BUTTON_START: return ImGuiKey_GamepadStart;
+    case SDL_GAMEPAD_BUTTON_BACK: return ImGuiKey_GamepadBack;
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return ImGuiKey_GamepadL1;
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return ImGuiKey_GamepadR1;
+    case SDL_GAMEPAD_BUTTON_LEFT_STICK: return ImGuiKey_GamepadL3;
+    case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return ImGuiKey_GamepadR3;
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: return ImGuiKey_GamepadDpadUp;
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return ImGuiKey_GamepadDpadDown;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return ImGuiKey_GamepadDpadLeft;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return ImGuiKey_GamepadDpadRight;
     default: return ImGuiKey_None;
     }
 }
 
 void Modifiers(Uint16 mod) {
-    O().Key(ImGuiMod_Ctrl, (mod & KMOD_CTRL) != 0);
-    O().Key(ImGuiMod_Shift, (mod & KMOD_SHIFT) != 0);
-    O().Key(ImGuiMod_Alt, (mod & KMOD_ALT) != 0);
+    O().Key(ImGuiMod_Ctrl, (mod & SDL_KMOD_CTRL) != 0);
+    O().Key(ImGuiMod_Shift, (mod & SDL_KMOD_SHIFT) != 0);
+    O().Key(ImGuiMod_Alt, (mod & SDL_KMOD_ALT) != 0);
 }
 
 /// The texture pack size in settings.ini: 1, 2 or 4 (textures.cpp takes it the same way)
@@ -447,11 +447,13 @@ static bool SteamDeck() {
 // it away, which ends the process without a word, and the launcher wrote its settings only at Play and Quit (2026-12-12:
 // a switch turned on there was off again at the next start). A watch, since SDL holds this thread from the event on.
 extern "C" int msr_launcher_moving(void);   // launcher.cpp: the user folder went to another place, with the settings
-static int SDLCALL SaveInBackground(void*, SDL_Event* e) {
-    if (e->type == SDL_APP_WILLENTERBACKGROUND && O().Visible() && !msr_launcher_moving()) msr_settings_save();
-    return 1;
+static bool SDLCALL SaveInBackground(void*, SDL_Event* e) {
+    if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND && O().Visible() && !msr_launcher_moving()) msr_settings_save();
+    return true;
 }
 #endif
+
+extern "C" SDL_Window* video_window(void);   // video.c
 
 extern "C" void msr_overlay_start(int fullscreen, int resolution, int vsync, int volume, int aniso, int fsr,
                                   int power_saving) {
@@ -593,109 +595,109 @@ extern "C" void msr_overlay_panel(const float* panel) {
 /// sx, sy: drawable pixels per window coordinate.
 extern "C" int msr_overlay_event(const SDL_Event* e, float sx, float sy) {
     if (combo_capturing >= 0) {   // the pad's buttons are held for the combo, not the menu; Escape gives up
-        if (e->type == SDL_KEYDOWN && !e->key.repeat && e->key.keysym.sym == SDLK_ESCAPE) {
+        if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && e->key.key == SDLK_ESCAPE) {
             combo_capturing = -1;
             RefreshControls();
             return 1;
         }
-        if (e->type == SDL_KEYDOWN || e->type == SDL_KEYUP || e->type == SDL_CONTROLLERBUTTONDOWN ||
-            e->type == SDL_CONTROLLERBUTTONUP || e->type == SDL_CONTROLLERAXISMOTION) {
+        if (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP || e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
+            e->type == SDL_EVENT_GAMEPAD_BUTTON_UP || e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
             return 1;
         }
     }
     if (capturing >= 0) {
-        if (e->type == SDL_KEYDOWN && !e->key.repeat) {
-            if (e->key.keysym.sym != SDLK_ESCAPE) {
-                input_bind_key(capturing, e->key.keysym.sym);
+        if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat) {
+            if (e->key.key != SDLK_ESCAPE) {
+                input_bind_key(capturing, e->key.key);
                 SaveControls();
             }
             capturing = -1;
             RefreshControls();
             return 1;
         }
-        if (e->type == SDL_CONTROLLERBUTTONDOWN && capture_armed) {
-            input_bind_pad(capturing, e->cbutton.button);
+        if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && capture_armed) {
+            input_bind_pad(capturing, e->gbutton.button);
             SaveControls();
             capturing = -1;
             RefreshControls();
             return 1;
         }
         // a trigger pulled past the press point: bound as a button (#35)
-        if (e->type == SDL_CONTROLLERAXISMOTION && capture_armed &&
-            (e->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT || e->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) &&
-            e->caxis.value > input_trigger_press() * 32767 / 100) {
-            input_bind_pad(capturing, e->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT ? PAD_TRIGGER_RIGHT : PAD_TRIGGER_LEFT);
+        if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && capture_armed &&
+            (e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) &&
+            e->gaxis.value > input_trigger_press() * 32767 / 100) {
+            input_bind_pad(capturing, e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER ? PAD_TRIGGER_RIGHT : PAD_TRIGGER_LEFT);
             SaveControls();
             capturing = -1;
             RefreshControls();
             return 1;
         }
-        if (e->type == SDL_KEYDOWN || e->type == SDL_KEYUP || e->type == SDL_CONTROLLERBUTTONDOWN ||
-            e->type == SDL_CONTROLLERBUTTONUP || e->type == SDL_CONTROLLERAXISMOTION) {
+        if (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP || e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
+            e->type == SDL_EVENT_GAMEPAD_BUTTON_UP || e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
             return 1;
         }
     }
     const bool visible = O().Visible();
     static const bool trace = std::getenv("PWR_INPUT_TRACE") != nullptr;
-    if (trace && (e->type == SDL_MOUSEMOTION || e->type == SDL_MOUSEBUTTONDOWN || e->type == SDL_MOUSEBUTTONUP)) {
-        std::fprintf(stderr, "overlay: mouse event %#x at %d,%d (visible %d)\n", e->type,
-                     e->type == SDL_MOUSEMOTION ? e->motion.x : e->button.x,
-                     e->type == SDL_MOUSEMOTION ? e->motion.y : e->button.y, visible);
+    if (trace && (e->type == SDL_EVENT_MOUSE_MOTION || e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP)) {
+        std::fprintf(stderr, "overlay: mouse event %#x at %.0f,%.0f (visible %d)\n", e->type,
+                     e->type == SDL_EVENT_MOUSE_MOTION ? e->motion.x : e->button.x,
+                     e->type == SDL_EVENT_MOUSE_MOTION ? e->motion.y : e->button.y, visible);
     }
     switch (e->type) {
-    case SDL_MOUSEMOTION:
+    case SDL_EVENT_MOUSE_MOTION:
         O().PointerIsTouch(e->motion.which == SDL_TOUCH_MOUSEID);
         O().MousePosition(static_cast<float>(e->motion.x) * sx, static_cast<float>(e->motion.y) * sy);
         return visible;
-    case SDL_MOUSEBUTTONDOWN:
-    case SDL_MOUSEBUTTONUP: {
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP: {
         if (!visible) return 0;
         O().PointerIsTouch(e->button.which == SDL_TOUCH_MOUSEID);
         O().MousePosition(static_cast<float>(e->button.x) * sx, static_cast<float>(e->button.y) * sy);
         const int button = e->button.button == SDL_BUTTON_LEFT ? 0 : e->button.button == SDL_BUTTON_RIGHT ? 1
                          : e->button.button == SDL_BUTTON_MIDDLE ? 2 : -1;
-        if (button >= 0) O().MouseButton(button, e->type == SDL_MOUSEBUTTONDOWN);
+        if (button >= 0) O().MouseButton(button, e->type == SDL_EVENT_MOUSE_BUTTON_DOWN);
         return 1;
     }
-    case SDL_MOUSEWHEEL:
+    case SDL_EVENT_MOUSE_WHEEL:
         if (!visible) return 0;
-        O().MouseWheel(e->wheel.preciseY);
+        O().MouseWheel(e->wheel.y);
         return 1;
-    case SDL_TEXTINPUT:   // what a key typed, for the text fields (the launcher's game file, its REPORT tab)
+    case SDL_EVENT_TEXT_INPUT:   // what a key typed, for the text fields (the launcher's game file, its REPORT tab)
         if (!visible) return 0;
         O().Text(e->text.text);
         return 1;
-    case SDL_KEYDOWN:
-    case SDL_KEYUP: {
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP: {
         if (!visible) return 0;
         if (e->key.repeat) return 1;   // ImGui repeats held keys itself
-        Modifiers(e->key.keysym.mod);
-        if (const ImGuiKey key = KeyOf(e->key.keysym.sym); key != ImGuiKey_None) O().Key(key, e->type == SDL_KEYDOWN);
+        Modifiers(e->key.mod);
+        if (const ImGuiKey key = KeyOf(e->key.key); key != ImGuiKey_None) O().Key(key, e->type == SDL_EVENT_KEY_DOWN);
         return 1;
     }
-    case SDL_CONTROLLERBUTTONDOWN:
-    case SDL_CONTROLLERBUTTONUP:
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
         if (!visible) return 0;
         if (visible) O().PointerIsTouch(false);
-        if (const ImGuiKey key = PadKeyOf(e->cbutton.button); key != ImGuiKey_None) {
-            O().Key(key, e->type == SDL_CONTROLLERBUTTONDOWN);
+        if (const ImGuiKey key = PadKeyOf(e->gbutton.button); key != ImGuiKey_None) {
+            O().Key(key, e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
         }
         return 1;
-    case SDL_CONTROLLERAXISMOTION: {
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
         if (!visible) return 0;
-        const float v = static_cast<float>(e->caxis.value) / 32767.f;
+        const float v = static_cast<float>(e->gaxis.value) / 32767.f;
         const auto axis = [](ImGuiKey negative, ImGuiKey positive, float value) {
             const float dead = .2f;
             O().Analog(negative, value < -dead, value < -dead ? -value : 0.f);
             O().Analog(positive, value > dead, value > dead ? value : 0.f);
         };
-        switch (e->caxis.axis) {
-        case SDL_CONTROLLER_AXIS_LEFTX: axis(ImGuiKey_GamepadLStickLeft, ImGuiKey_GamepadLStickRight, v); break;
-        case SDL_CONTROLLER_AXIS_LEFTY: axis(ImGuiKey_GamepadLStickUp, ImGuiKey_GamepadLStickDown, v); break;
-        case SDL_CONTROLLER_AXIS_RIGHTX: axis(ImGuiKey_GamepadRStickLeft, ImGuiKey_GamepadRStickRight, v); break;
-        case SDL_CONTROLLER_AXIS_RIGHTY: axis(ImGuiKey_GamepadRStickUp, ImGuiKey_GamepadRStickDown, v); break;
-        case SDL_CONTROLLER_AXIS_TRIGGERLEFT: O().Analog(ImGuiKey_GamepadL2, v > .5f, v); break;
-        case SDL_CONTROLLER_AXIS_TRIGGERRIGHT: O().Analog(ImGuiKey_GamepadR2, v > .5f, v); break;
+        switch (e->gaxis.axis) {
+        case SDL_GAMEPAD_AXIS_LEFTX: axis(ImGuiKey_GamepadLStickLeft, ImGuiKey_GamepadLStickRight, v); break;
+        case SDL_GAMEPAD_AXIS_LEFTY: axis(ImGuiKey_GamepadLStickUp, ImGuiKey_GamepadLStickDown, v); break;
+        case SDL_GAMEPAD_AXIS_RIGHTX: axis(ImGuiKey_GamepadRStickLeft, ImGuiKey_GamepadRStickRight, v); break;
+        case SDL_GAMEPAD_AXIS_RIGHTY: axis(ImGuiKey_GamepadRStickUp, ImGuiKey_GamepadRStickDown, v); break;
+        case SDL_GAMEPAD_AXIS_LEFT_TRIGGER: O().Analog(ImGuiKey_GamepadL2, v > .5f, v); break;
+        case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: O().Analog(ImGuiKey_GamepadR2, v > .5f, v); break;
         }
         return 1;
     }
@@ -721,17 +723,17 @@ extern "C" void msr_overlay_frame(void) {
         O().SetEmulatorSettings(emulator);
     }
 #endif
-#ifdef __ANDROID__
-    {   // the on-screen keyboard while a text field is typed in (the REPORT tab's): Android shows it only when asked,
-        // where desktop systems take typed text all the time
+    {   // typed text, and a phone's on-screen keyboard, while a text field is typed in (the game file, the REPORT tab's):
+        // SDL sends neither unless asked
         static bool keyboard = false;
         if (const bool typing = O().Typing(); typing != keyboard) {
             keyboard = typing;
-            if (typing) SDL_StartTextInput();
-            else SDL_StopTextInput();
+            if (typing ? !SDL_StartTextInput(video_window()) : !SDL_StopTextInput(video_window()))
+                std::fprintf(stderr, "overlay: typed text %s: %s\n", typing ? "on" : "off", SDL_GetError());
+            else if (std::getenv("PWR_INPUT_TRACE"))
+                std::fprintf(stderr, "overlay: typed text %s (SDL: %d)\n", typing ? "on" : "off", SDL_TextInputActive(video_window()));
         }
     }
-#endif
     if (capturing >= 0) {
         if (!capture_armed && !video_pad_any_held()) capture_armed = true;
         if (Now() > capture_until) {

@@ -28,7 +28,7 @@
 
 namespace MSR::ButtonGlyphs {
 
-/// The game's face buttons, in Settings::NativeButton order, which SDL_GameControllerButton
+/// The game's face buttons, in Settings::NativeButton order, which SDL_GamepadButton
 /// shares for an Xbox pad's A, B, X and Y.
 enum Face : u32 { A, B, X, Y, FaceCount };
 

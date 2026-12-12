@@ -650,7 +650,7 @@ game mods and texture packs it finds itself (`--texture-pack <folder>` instead, 
 
 ## Build and run
 
-Windows (MSYS2 UCRT64: gcc, cmake, ninja, SDL2, zstd, Vulkan headers and loader, shaderc):
+Windows (MSYS2 UCRT64: gcc, cmake, ninja, sdl3, zstd, Vulkan headers and loader, shaderc):
 
 ```sh
 cmake -S native -B build -G Ninja && cmake --build build -j 8
@@ -735,6 +735,13 @@ compiler crashed building it: a `pica_vk: pipeline creation failed`, then SIGSEG
   not preloaded. The log says `pica_vk: lighting read from the registers, ...`; `PWR_VK_LIGHT_SPEC=1` builds it in there
   (to try the rewritten loop on a phone), `=0` leaves it out elsewhere. Mesa's Turnip on the same GPUs (a GPU driver the
   player installed, below) has its own compiler and builds it in.
+
+**SDL 3 (#120, 2026-12-12).** SDL 2 does not know the new Steam Controller outside Steam; SDL 3 has its driver (USB,
+Bluetooth, its dongle). Where the two differ, for this program: a pad's button numbers are the same (the saved bindings
+stay), its ids start at 1; sound is an `SDL_AudioStream` whose callback gets whole blocks of 512 frames (`dsp.c`);
+fullscreen is asked for and then waited for (`SDL_SyncWindow`); typed text comes only while a text field wants it and the
+window has the focus; `SDL_VIDEO_DRIVER` and `SDL_AUDIO_DRIVER` are its names for the drivers (SDL 2's are still taken).
+A test's posted mouse clicks land where the real pointer is: use keys, or `PWR_TEST_TOUCH`.
 
 **The game at once on Android (#100, 2026-12-12).** The app's launcher and game are each a start of the app: Play ends the
 launcher's process and starts the app again with the game's arguments (`RelaunchActivity`), and a front end that counts

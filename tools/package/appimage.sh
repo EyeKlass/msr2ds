@@ -1,10 +1,10 @@
 #!/bin/bash
 # Builds the Linux release on a Linux system (here: WSL Ubuntu 24.04): dist/msr-native-<version>-<arch>.AppImage, where
 # <arch> is this system's (x86_64 or aarch64; build the aarch64 one on an AArch64 Linux system).
-#   tools/package/appimage.sh [build folder] [SDL2 source folder] [zstd source folder]
+#   tools/package/appimage.sh [build folder] [SDL3 source folder] [zstd source folder]
 # Needs: cmake, ninja, g++, the Vulkan headers and loader (libvulkan-dev), glslc or glslangValidator, libpng and zlib
-# headers, and SDL2: the system's (libsdl2-dev), or built statically from a source folder (the second argument; the
-# emulator-based build's externals/sdl2/SDL is one); zstd the same way (libzstd-dev, or the third argument: the
+# headers, and SDL3: the system's (libsdl3-dev), or built statically from a source folder (the second argument: its
+# release tarball, unpacked); zstd the same way (libzstd-dev, or the third argument: the
 # emulator-based build's externals/zstd). LINUXDEPLOY: the linuxdeploy AppImage (it collects libpng and
 # the others the program links; the system keeps glibc, the Vulkan loader, X11, Wayland and the sound servers).
 # MSR_JOBS: parallel compiles (default 8). The AppImage holds the program, recomp/ (the recompiler: the launcher
@@ -23,7 +23,7 @@ version="$(sed -n 's/^set(MSR_NATIVE_VERSION "\([^"]*\)").*/\1/p' "$root/native/
 [ -n "$version" ] || { echo "no MSR_NATIVE_VERSION in native/CMakeLists.txt" >&2; exit 1; }
 [ -x "$linuxdeploy" ] || { echo "no linuxdeploy at $linuxdeploy (set LINUXDEPLOY)" >&2; exit 1; }
 
-cmake -S "$root/native" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release ${sdl:+-DMSR_SDL2_SOURCE="$sdl"} \
+cmake -S "$root/native" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release ${sdl:+-DMSR_SDL3_SOURCE="$sdl"} \
       ${zstd:+-DMSR_ZSTD_SOURCE="$zstd"}
 ninja -C "$build" -j "$jobs" msr-native
 

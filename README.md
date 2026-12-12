@@ -722,7 +722,7 @@ stay 16:9.
 ## Build
 
 No dump is needed to build: the program holds nothing from the game. It needs
-CMake, Ninja, GCC or Clang, SDL2, the Vulkan headers and loader, glslc (or
+CMake, Ninja, GCC or Clang, SDL3, the Vulkan headers and loader, glslc (or
 glslangValidator), zstd, and libpng with zlib (without libpng, texture packs are
 left out). At run time it loads libshaderc if it can find it, to translate the
 game's vertex shaders; without it they run on a generic interpreter shader. The
@@ -734,7 +734,7 @@ so its launcher builds the native code as a release's does.
 ### Windows (MSYS2 UCRT64)
 
 ```sh
-pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,SDL2,zstd,libpng,vulkan-headers,vulkan-loader,shaderc}
+pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,sdl3,zstd,libpng,vulkan-headers,vulkan-loader,shaderc}
 cmake -S native -B build -G Ninja && cmake --build build -j 8
 build/msr-native.exe                 # from the UCRT64 shell (MSYS2's DLLs); its user folder is build/user
 python tools/package/windows.py build   # -> dist/msr-native-<version>-windows-x64.zip
@@ -748,7 +748,7 @@ cmake -S native -B build -G Ninja && cmake --build build
 LINUXDEPLOY=<linuxdeploy AppImage> bash tools/package/appimage.sh build   # -> dist/msr-native-<version>-<x86_64|aarch64>.AppImage (this system's)
 ```
 
-`appimage.sh [build folder] [SDL2 source] [zstd source]` builds SDL2 and zstd
+`appimage.sh [build folder] [SDL3 source] [zstd source]` builds SDL3 and zstd
 statically from source folders when given. The release is built on Ubuntu
 24.04 (in WSL).
 
@@ -756,13 +756,13 @@ statically from source folders when given. The release is built on Ubuntu
 
 ```sh
 brew install cmake ninja shaderc
-MSR_SDL2_SOURCE=<SDL 2 source> MSR_ZSTD_SOURCE=<zstd source> MSR_PNG_SOURCE=<libpng source> \
+MSR_SDL3_SOURCE=<SDL 3 source> MSR_ZSTD_SOURCE=<zstd source> MSR_PNG_SOURCE=<libpng source> \
 MOLTENVK=<MoltenVK release folder> SHADERC=<libshaderc_shared.1.dylib> SHADERC_LICENSE=<shaderc's LICENSE> \
   bash tools/package/macos.sh   # -> dist/msr-native-<version>-macos-arm64.zip (msr-native.app)
 ```
 
 The app runs on macOS 13 and newer, so its libraries must be built for macOS 13:
-Homebrew's target the Mac they are installed on. The script builds SDL 2, zstd
+Homebrew's target the Mac they are installed on. The script builds SDL 3, zstd
 and libpng from their sources; shaderc must be built with
 `CMAKE_OSX_DEPLOYMENT_TARGET=13.0`. MoltenVK is KhronosGroup's release
 (`MoltenVK-macos.tar`, unpacked). The app is ad-hoc signed, not notarized.
@@ -773,7 +773,7 @@ The Android SDK with NDK 27.3.13750724, and JDK 17 or newer:
 
 ```sh
 cd native/android
-./gradlew assembleRelease -Pmsr.sdl2=<SDL 2 source> -Pmsr.zstd=<zstd source> -Pmsr.png=<libpng source>
+./gradlew assembleRelease -Pmsr.sdl3=<SDL 3 source> -Pmsr.zstd=<zstd source> -Pmsr.png=<libpng source>
 # -> app/build/outputs/apk/release/msr-native-<version>-android-arm64.apk
 ```
 
@@ -809,7 +809,7 @@ hold no user folder and nothing from the game.
 `native/` (from Woohoo! Flight School) is GPL-3.0-or-later (`native/LICENSE`);
 `src/` and `tools/`, from the emulator-based port, stay GPL-2.0-or-later
 (`license.txt`). Dear ImGui and AMD FidelityFX FSR 1 are MIT. The macOS app also
-holds MoltenVK and shaderc (Apache 2.0), SDL 2 (zlib) and libpng; the Android
+holds MoltenVK and shaderc (Apache 2.0), SDL 3 (zlib) and libpng; the Android
 app holds volk (MIT) and libadrenotools (BSD 2-Clause) too. *Metroid:
 Samus Returns* belongs to Nintendo; this project contains none of it and is not
 affiliated with Nintendo.

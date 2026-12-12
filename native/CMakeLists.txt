@@ -1,7 +1,7 @@
 # msr-native: Samus Returns on a Woohoo! Flight School-style runtime (no emulator). The game's code is the module
 # the launcher builds from the player's dump (tools/msr/recomp/build_module.py); this program contains none of it.
 #   cmake -S native -B build-native -G Ninja && cmake --build build-native
-# Compilers: GCC or Clang (MinGW-w64 on Windows). Needs SDL2, Vulkan headers and loader, glslc.
+# Compilers: GCC or Clang (MinGW-w64 on Windows). Needs SDL3, Vulkan headers and loader, glslc.
 cmake_minimum_required(VERSION 3.16)
 project(msr_native C CXX)
 set(MSR_NATIVE_VERSION "2.5.7e")   # the launcher shows it; the native code's module.json records it
@@ -86,30 +86,28 @@ option(MSR_VOLK "Vulkan's functions loaded at run time (volk), not linked" ${MSR
 if (MSR_VOLK)
     set(MSR_VULKAN_LIB Vulkan::Headers)
 endif()
-# SDL2 built from a source folder (static: nothing to ship), e.g. for an AppImage on a system without SDL2's headers
-set(MSR_SDL2_SOURCE "" CACHE PATH "Build SDL2 statically from this source folder instead of using the system's")
-if (ANDROID AND NOT MSR_SDL2_SOURCE)
-    message(FATAL_ERROR "msr-native: the Android app needs MSR_SDL2_SOURCE (SDL 2's source; its Java side is the app's)")
+# SDL3 (2026-12-12, #120: the new Steam Controller and other pads SDL 2 does not know), the system's or built from a source
+# folder (static: nothing to ship), e.g. for an AppImage on a system without SDL3's headers
+set(MSR_SDL3_SOURCE "" CACHE PATH "Build SDL3 statically from this source folder instead of using the system's")
+if (ANDROID AND NOT MSR_SDL3_SOURCE)
+    message(FATAL_ERROR "msr-native: the Android app needs MSR_SDL3_SOURCE (SDL 3's source; its Java side is the app's)")
 endif()
-if (MSR_SDL2_SOURCE AND ANDROID AND NOT TARGET SDL2::SDL2)
-    # Android: libSDL2.so beside the program's libmain.so, as SDL's Java side (SDLActivity) loads them
-    set(SDL_SHARED ON CACHE BOOL "" FORCE)
-    set(SDL_STATIC OFF CACHE BOOL "" FORCE)
-    set(SDL_TEST OFF CACHE BOOL "" FORCE)
-    set(SDL2_DISABLE_SDL2MAIN ON CACHE BOOL "" FORCE)
-    add_subdirectory(${MSR_SDL2_SOURCE} ${CMAKE_CURRENT_BINARY_DIR}/sdl2 EXCLUDE_FROM_ALL)
-    add_library(SDL2::SDL2 ALIAS SDL2)
-elseif (MSR_SDL2_SOURCE AND NOT TARGET SDL2::SDL2)
-    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
-    set(SDL_STATIC ON CACHE BOOL "" FORCE)
-    set(SDL_TEST OFF CACHE BOOL "" FORCE)
-    set(SDL2_DISABLE_SDL2MAIN ON CACHE BOOL "" FORCE)
-    set(SDL_STATIC_PIC ON CACHE BOOL "" FORCE)
-    add_subdirectory(${MSR_SDL2_SOURCE} ${CMAKE_CURRENT_BINARY_DIR}/sdl2 EXCLUDE_FROM_ALL)
-    add_library(SDL2::SDL2 ALIAS SDL2-static)
+if (MSR_SDL3_SOURCE AND NOT TARGET SDL3::SDL3)
+    if (ANDROID)   # libSDL3.so beside the program's libmain.so, as SDL's Java side (SDLActivity) loads them
+        set(SDL_SHARED ON CACHE BOOL "" FORCE)
+        set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+    else()
+        set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+        set(SDL_STATIC ON CACHE BOOL "" FORCE)
+        set(SDL_DEPS_SHARED ON CACHE BOOL "" FORCE)   # (the system's X11, Wayland, sound... loaded at run time)
+    endif()
+    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+    set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+    set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+    add_subdirectory(${MSR_SDL3_SOURCE} ${CMAKE_CURRENT_BINARY_DIR}/sdl3 EXCLUDE_FROM_ALL)
 endif()
-if (NOT TARGET SDL2::SDL2)   # inside the main build the system SDL2 may already be found
-    find_package(SDL2 REQUIRED)
+if (NOT TARGET SDL3::SDL3)
+    find_package(SDL3 REQUIRED)
 endif()
 if (ANDROID AND NOT GLSLC)   # the Android app: the NDK's own (shader-tools/<host>/glslc)
     file(GLOB MSR_NDK_GLSLC ${ANDROID_NDK}/shader-tools/*/glslc ${ANDROID_NDK}/shader-tools/*/glslc.exe)
@@ -302,7 +300,7 @@ if (MSR_OPENGL)   # its loader opens the system's OpenGL library itself
 endif()
 target_link_libraries(msr-native PRIVATE msr_native_imgui)
 target_compile_options(msr-native PRIVATE $<$<COMPILE_LANGUAGE:C>:-Wno-unused-result>)
-target_link_libraries(msr-native PRIVATE Threads::Threads ${MSR_VULKAN_LIB} SDL2::SDL2 m ${CMAKE_DL_LIBS})
+target_link_libraries(msr-native PRIVATE Threads::Threads ${MSR_VULKAN_LIB} SDL3::SDL3 m ${CMAKE_DL_LIBS})
 # zstd's decoder, for compressed game files (.zcci, .zcxi: runtime/dump.c): built statically from a zstd source folder
 # (MSR_ZSTD_SOURCE: the emulator-based build's externals/zstd; the Linux release, whose build system has no zstd
 # headers), else the system's libzstd (MSYS2: mingw-w64-ucrt-x86_64-zstd; Linux: libzstd-dev)

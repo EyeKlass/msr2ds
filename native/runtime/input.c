@@ -7,7 +7,7 @@
  * The host updates once per VBlank and signals the PAD0 event. */
 #include "input.h"
 #include "msr/msr.h"
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <pthread.h>
 #include <math.h>
 #include <stdio.h>
@@ -26,7 +26,7 @@ static int stick_l, stick_r, stick_u, stick_d;   /* the circle pad from keys: bi
 static int touch_down, touch_x, touch_y;
 static uint32_t pad_keys;                    /* digital buttons from a gamepad: what its held buttons pressed (pad_recount) */
 static int pad_cl, pad_cr, pad_cu, pad_cd;   /* the circle pad from pad buttons bound to it */
-static unsigned char pad_held[SDL_CONTROLLER_BUTTON_MAX];   /* each held pad button's control + 1 as at its press (0: none) */
+static unsigned char pad_held[SDL_GAMEPAD_BUTTON_COUNT];   /* each held pad button's control + 1 as at its press (0: none) */
 static unsigned char trigger_held[2];                        /* the same for the triggers as buttons (PAD_TRIGGER_LEFT, _RIGHT) */
 static unsigned char raw_held[12];           /* each held raw joystick button's control + 1 as at its press */
 static int rstick_dpad;                      /* the option: the right stick is the D-pad, the pad's D-pad the circle pad */
@@ -39,7 +39,7 @@ static float aim_x, aim_y;
 void input_bind(KObject *mem, KObject *pad0) { pthread_mutex_lock(&I); shmem = mem; pad_event = pad0; pthread_mutex_unlock(&I); }
 
 /* The 3DS buttons the player binds (the settings overlay's Controls tab, as the emulator-based build's rows): a key
- * (SDL keycode) and a gamepad button (SDL_GameControllerButton) each, -1 for none. The keyboard's defaults are a PC
+ * (SDL keycode) and a gamepad button (SDL_GamepadButton) each, -1 for none. The keyboard's defaults are a PC
  * layout for playing with the mouse (2026-11-03, the user's: "the jump is space, move is classic WASD ... L R become
  * Q E, TAB is the start menu ... left Shift is LT and the C button or the mouse wheel cycles the weapons"): WASD = the
  * circle pad, Space = B (jump), Q/E = L/R, Left Shift = ZL (Morph Ball), C = ZR (the next beam), Tab = Start,
@@ -57,12 +57,12 @@ static const char *const ctrl_label[C_COUNT] = { "A", "B", "X", "Y", "L", "R", "
 static const char *const ctrl_key[C_COUNT] = { "a", "b", "x", "y", "l", "r", "zl", "zr", "start", "select", "up", "down", "left", "right",
                                                "circle_up", "circle_down", "circle_left", "circle_right" };
 static const uint32_t ctrl_bit[C_COUNT] = { B_A, B_B, B_X, B_Y, B_L, B_R, 0, 0, B_START, B_SELECT, B_UP, B_DOWN, B_LEFT, B_RIGHT, 0, 0, 0, 0 };
-#define KEY_DEFAULTS { SDLK_f, SDLK_SPACE, SDLK_r, SDLK_v, SDLK_q, SDLK_e, SDLK_LSHIFT, SDLK_c, SDLK_TAB, SDLK_BACKSPACE, \
-                       SDLK_1, SDLK_4, SDLK_2, SDLK_3, SDLK_w, SDLK_s, SDLK_a, SDLK_d }
-#define PAD_DEFAULTS { SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_Y, SDL_CONTROLLER_BUTTON_X, \
-                       SDL_CONTROLLER_BUTTON_LEFTSHOULDER, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, PAD_TRIGGER_LEFT, PAD_TRIGGER_RIGHT, \
-                       SDL_CONTROLLER_BUTTON_START, SDL_CONTROLLER_BUTTON_BACK, SDL_CONTROLLER_BUTTON_DPAD_UP, \
-                       SDL_CONTROLLER_BUTTON_DPAD_DOWN, SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT, -1, -1, -1, -1 }
+#define KEY_DEFAULTS { SDLK_F, SDLK_SPACE, SDLK_R, SDLK_V, SDLK_Q, SDLK_E, SDLK_LSHIFT, SDLK_C, SDLK_TAB, SDLK_BACKSPACE, \
+                       SDLK_1, SDLK_4, SDLK_2, SDLK_3, SDLK_W, SDLK_S, SDLK_A, SDLK_D }
+#define PAD_DEFAULTS { SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_WEST, \
+                       SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, PAD_TRIGGER_LEFT, PAD_TRIGGER_RIGHT, \
+                       SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_DPAD_UP, \
+                       SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, -1, -1, -1, -1 }
 static const int key_default[C_COUNT] = KEY_DEFAULTS, pad_default[C_COUNT] = PAD_DEFAULTS;
 static int key_bind[C_COUNT] = KEY_DEFAULTS, pad_bind[C_COUNT] = PAD_DEFAULTS;
 const char *input_control_label(int c) { return c >= 0 && c < C_COUNT ? ctrl_label[c] : ""; }
@@ -84,9 +84,9 @@ int input_pad_control(int button) { for (int c = 0; c < C_COUNT; c++) if (pad_bi
    turns this off for every pad (msr_menu_buttons is then 0: menus take the bindings, as play does). */
 int input_pad_bound(int c, int menu) {
     if (c < 0 || c >= C_COUNT) return -1;
-    if (menu && (c == C_A || c == C_B)) return c == C_A ? SDL_CONTROLLER_BUTTON_A : SDL_CONTROLLER_BUTTON_B;
+    if (menu && (c == C_A || c == C_B)) return c == C_A ? SDL_GAMEPAD_BUTTON_SOUTH : SDL_GAMEPAD_BUTTON_EAST;
     const int b = pad_bind[c];
-    return menu && (b == SDL_CONTROLLER_BUTTON_A || b == SDL_CONTROLLER_BUTTON_B) ? -1 : b;
+    return menu && (b == SDL_GAMEPAD_BUTTON_SOUTH || b == SDL_GAMEPAD_BUTTON_EAST) ? -1 : b;
 }
 /* The Aeion abilities on the right stick (2026-11-03, the user: "an option that transfers the d-pad functionality for
    selecting aeion abilities to the right control stick and then the d-pad can move like the left stick"; the settings'
@@ -98,8 +98,8 @@ int input_right_stick_dpad(void) { return rstick_dpad; }
 static int dpad_circle(int button) {   /* the circle pad direction a pad's D-pad button is under the option, else -1 */
     if (!rstick_dpad) return -1;
     switch (button) {
-    case SDL_CONTROLLER_BUTTON_DPAD_UP: return C_CUP;     case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return C_CDOWN;
-    case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return C_CLEFT; case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return C_CRIGHT;
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: return C_CUP;     case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return C_CDOWN;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return C_CLEFT; case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return C_CRIGHT;
     }
     return -1;
 }
@@ -116,24 +116,24 @@ int input_pad_control_now(int button) {
     const int circle = dpad_circle(button);
     if (circle >= 0) return circle;
     const int menu = msr_menu_buttons();
-    if (menu && (button == SDL_CONTROLLER_BUTTON_A || button == SDL_CONTROLLER_BUTTON_B)) return button == SDL_CONTROLLER_BUTTON_A ? C_A : C_B;
+    if (menu && (button == SDL_GAMEPAD_BUTTON_SOUTH || button == SDL_GAMEPAD_BUTTON_EAST)) return button == SDL_GAMEPAD_BUTTON_SOUTH ? C_A : C_B;
     const int c = input_pad_control(button);
     return menu && (c == C_A || c == C_B) ? -1 : c;
 }
 /* "Key X, Gamepad B" */
 static const char *pad_name(int b) {
     switch (b) {
-    case SDL_CONTROLLER_BUTTON_A: return "A"; case SDL_CONTROLLER_BUTTON_B: return "B";
-    case SDL_CONTROLLER_BUTTON_X: return "X"; case SDL_CONTROLLER_BUTTON_Y: return "Y";
-    case SDL_CONTROLLER_BUTTON_BACK: return "Back"; case SDL_CONTROLLER_BUTTON_GUIDE: return "Guide";
-    case SDL_CONTROLLER_BUTTON_START: return "Start"; case SDL_CONTROLLER_BUTTON_LEFTSTICK: return "L3";
-    case SDL_CONTROLLER_BUTTON_RIGHTSTICK: return "R3"; case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return "LB";
-    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return "RB"; case SDL_CONTROLLER_BUTTON_DPAD_UP: return "D-pad up";
-    case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return "D-pad down"; case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return "D-pad left";
-    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return "D-pad right"; case SDL_CONTROLLER_BUTTON_MISC1: return "Share";
-    case SDL_CONTROLLER_BUTTON_PADDLE1: return "Paddle 1"; case SDL_CONTROLLER_BUTTON_PADDLE2: return "Paddle 2";
-    case SDL_CONTROLLER_BUTTON_PADDLE3: return "Paddle 3"; case SDL_CONTROLLER_BUTTON_PADDLE4: return "Paddle 4";
-    case SDL_CONTROLLER_BUTTON_TOUCHPAD: return "Touchpad";
+    case SDL_GAMEPAD_BUTTON_SOUTH: return "A"; case SDL_GAMEPAD_BUTTON_EAST: return "B";
+    case SDL_GAMEPAD_BUTTON_WEST: return "X"; case SDL_GAMEPAD_BUTTON_NORTH: return "Y";
+    case SDL_GAMEPAD_BUTTON_BACK: return "Back"; case SDL_GAMEPAD_BUTTON_GUIDE: return "Guide";
+    case SDL_GAMEPAD_BUTTON_START: return "Start"; case SDL_GAMEPAD_BUTTON_LEFT_STICK: return "L3";
+    case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return "R3"; case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return "LB";
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return "RB"; case SDL_GAMEPAD_BUTTON_DPAD_UP: return "D-pad up";
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return "D-pad down"; case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return "D-pad left";
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return "D-pad right"; case SDL_GAMEPAD_BUTTON_MISC1: return "Share";
+    case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1: return "Paddle 1"; case SDL_GAMEPAD_BUTTON_LEFT_PADDLE1: return "Paddle 2";
+    case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2: return "Paddle 3"; case SDL_GAMEPAD_BUTTON_LEFT_PADDLE2: return "Paddle 4";
+    case SDL_GAMEPAD_BUTTON_TOUCHPAD: return "Touchpad";
     case PAD_TRIGGER_LEFT: return "LT"; case PAD_TRIGGER_RIGHT: return "RT";
     }
     return "button";
@@ -182,12 +182,12 @@ void input_bind_pad(int c, int button) {
    button, the triggers (past their press point) bits 24 and 25. video.c sets them off. */
 #define COMBO_LT (1u << 24)
 #define COMBO_RT (1u << 25)
-static unsigned combo[COMBO_COUNT] = { 1u << SDL_CONTROLLER_BUTTON_BACK | 1u << SDL_CONTROLLER_BUTTON_LEFTSHOULDER,
-                                       1u << SDL_CONTROLLER_BUTTON_BACK | 1u << SDL_CONTROLLER_BUTTON_RIGHTSHOULDER };
+static unsigned combo[COMBO_COUNT] = { 1u << SDL_GAMEPAD_BUTTON_BACK | 1u << SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,
+                                       1u << SDL_GAMEPAD_BUTTON_BACK | 1u << SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER };
 unsigned input_combo_bit(int b) {
     if (b == PAD_TRIGGER_LEFT) return COMBO_LT;
     if (b == PAD_TRIGGER_RIGHT) return COMBO_RT;
-    return b >= 0 && b < SDL_CONTROLLER_BUTTON_MAX && b < 24 ? 1u << b : 0;
+    return b >= 0 && b < SDL_GAMEPAD_BUTTON_COUNT && b < 24 ? 1u << b : 0;
 }
 unsigned input_combo(int i) { return i >= 0 && i < COMBO_COUNT ? combo[i] : 0; }
 void input_set_combo(int i, unsigned mask) {
@@ -199,8 +199,8 @@ void input_combo_text(int i, char *buf, size_t n) {
     const unsigned m = input_combo(i);
     size_t len = 0;
     if (n) buf[0] = 0;
-    for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX + 2; b++) {   /* SDL's order (Back before the shoulders), the triggers last */
-        const int button = b < SDL_CONTROLLER_BUTTON_MAX ? b : b == SDL_CONTROLLER_BUTTON_MAX ? PAD_TRIGGER_LEFT : PAD_TRIGGER_RIGHT;
+    for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT + 2; b++) {   /* SDL's order (Back before the shoulders), the triggers last */
+        const int button = b < SDL_GAMEPAD_BUTTON_COUNT ? b : b == SDL_GAMEPAD_BUTTON_COUNT ? PAD_TRIGGER_LEFT : PAD_TRIGGER_RIGHT;
         if (!(m & input_combo_bit(button)) || len >= n) continue;
         const int w = snprintf(buf + len, n - len, "%s%s", len ? " + " : "", pad_name(button));
         if (w > 0) len += (size_t)w;
@@ -229,9 +229,9 @@ void input_key(int sym, int down) {
 /* under I: the pad's buttons and its circle pad from what each held button pressed */
 static void pad_recount(void) {
     pad_keys = 0; pad_cu = pad_cd = pad_cl = pad_cr = 0;
-    for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX + 12 + 2; b++) {
-        const int c = (b < SDL_CONTROLLER_BUTTON_MAX ? pad_held[b] : b < SDL_CONTROLLER_BUTTON_MAX + 12 ? raw_held[b - SDL_CONTROLLER_BUTTON_MAX]
-                       : trigger_held[b - SDL_CONTROLLER_BUTTON_MAX - 12]) - 1;
+    for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT + 12 + 2; b++) {
+        const int c = (b < SDL_GAMEPAD_BUTTON_COUNT ? pad_held[b] : b < SDL_GAMEPAD_BUTTON_COUNT + 12 ? raw_held[b - SDL_GAMEPAD_BUTTON_COUNT]
+                       : trigger_held[b - SDL_GAMEPAD_BUTTON_COUNT - 12]) - 1;
         if (c == C_CUP) pad_cu = 1; else if (c == C_CDOWN) pad_cd = 1; else if (c == C_CLEFT) pad_cl = 1; else if (c == C_CRIGHT) pad_cr = 1;
         else if (c >= 0) pad_keys |= ctrl_bit[c];
     }
@@ -239,11 +239,11 @@ static void pad_recount(void) {
 /* a gamepad button through the bindings (controllers with an SDL mapping), the menus' layout in menus */
 void input_pad_sdl(int button, int down) {
     const int trigger = button == PAD_TRIGGER_LEFT || button == PAD_TRIGGER_RIGHT;
-    if (!trigger && (button < 0 || button >= SDL_CONTROLLER_BUTTON_MAX)) return;
+    if (!trigger && (button < 0 || button >= SDL_GAMEPAD_BUTTON_COUNT)) return;
     const int c = down ? input_pad_control_now(button) : -1;
     static int tr = -1; if (tr < 0) tr = getenv("PWR_INPUT_TRACE") != NULL;
-    if (tr && down && (button == SDL_CONTROLLER_BUTTON_A || button == SDL_CONTROLLER_BUTTON_B))
-        fprintf(stderr, "input: pad %s -> 3DS %s\n", button == SDL_CONTROLLER_BUTTON_A ? "A" : "B", c == C_A ? "A" : c == C_B ? "B" : c < 0 ? "nothing" : "another button");
+    if (tr && down && (button == SDL_GAMEPAD_BUTTON_SOUTH || button == SDL_GAMEPAD_BUTTON_EAST))
+        fprintf(stderr, "input: pad %s -> 3DS %s\n", button == SDL_GAMEPAD_BUTTON_SOUTH ? "A" : "B", c == C_A ? "A" : c == C_B ? "B" : c < 0 ? "nothing" : "another button");
     pthread_mutex_lock(&I);
     if (trigger) trigger_held[button - PAD_TRIGGER_LEFT] = (unsigned char)(c + 1);
     else pad_held[button] = (unsigned char)(c + 1);

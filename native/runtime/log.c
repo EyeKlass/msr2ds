@@ -20,8 +20,8 @@
 #endif
 #include "log.h"
 #include "build_info.h"
-#include <SDL_filesystem.h>
-#include <SDL_stdinc.h>
+#include <SDL3/SDL_filesystem.h>
+#include <SDL3/SDL_stdinc.h>
 #include <ctype.h>
 #include <errno.h>
 #include <pthread.h>
@@ -567,7 +567,7 @@ void log_drive(const char *path, char *out, size_t n) {
 }
 
 void log_start_lines(void) {
-    char *base = SDL_GetBasePath();   /* the program's folder, with a separator at the end */
+    const char *base = SDL_GetBasePath();   /* the program's folder, with a separator at the end */
     char package[600] = "", probe[1100];
     snprintf(probe, sizeof probe, "%sCMakeCache.txt", base ? base : "");
     const int source = base && file_exists(probe);
@@ -636,7 +636,6 @@ void log_start_lines(void) {
     else fprintf(stderr, "start: no log file of its own (user/logs could not be written): these lines go only where stderr goes\n");
     char os[400]; os_text(os, sizeof os);
     fprintf(stderr, "pc: %s\n", os);
-    if (base) SDL_free(base);
 }
 
 /* ---- the settings ---- */

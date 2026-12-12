@@ -1,7 +1,7 @@
 /* OpenGL presentation (video_gl.c): video.c's other backend, for graphics without Vulkan 1.3. */
 #ifndef PWR_VIDEO_GL_H
 #define PWR_VIDEO_GL_H
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <stddef.h>
 #include <stdint.h>
 #include "msr/msr.h"
