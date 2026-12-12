@@ -208,7 +208,8 @@ static void ring_free(Ring *r) {   /* (also a ring_init that failed part of the 
    Sized for the resolution in use (rescale makes them again), not for 10x from the start: on a phone, where the GPU's
    memory is the device's, twelve sets of 104 MB took 1.2 GB before the game drew anything (#66: a phone with 12 GB ran
    out of memory and froze). */
-static VkDeviceSize dl_size(int S) { return (8u << 20) + (depth_blit ? 0 : (VkDeviceSize)2 * 400 * 240 * 5 * (VkDeviceSize)(S * S)); }
+static int wb_eager(void);
+static VkDeviceSize dl_size(int S) { return ((wb_eager() ? 8u : 2u) << 20) + (depth_blit ? 0 : (VkDeviceSize)2 * 400 * 240 * 5 * (VkDeviceSize)(S * S)); }
 /* space in a ring for this batch, or UINT64_MAX when full (caller flushes and retries) */
 static VkDeviceSize ring_alloc(Ring *r, VkDeviceSize n, VkDeviceSize align) {
     VkDeviceSize o = (r->used + align - 1) / align * align;
@@ -405,7 +406,7 @@ typedef struct { uint32_t addr, w, h; int fmt, depth; Img im; uint64_t hash; uin
                  int pending_clear; uint8_t clear_px[4], clear_st; Img down; int sub; uint32_t use_seq, frame_last, frames;
                  int read_back;
                  int fill_lazy; uint32_t fill_value, fill_width, fill_phase;
-                 int wb_pending, wb_set; const uint8_t *wb_ptr; int wb_scale;
+                 int wb_pending, wb_set, wb_fetch, wb_asked; uint32_t wb_asked_at; const uint8_t *wb_ptr; int wb_scale;
                  VkDeviceSize dl_len; VkDeviceMemory wb_mem; VkDeviceSize wb_off, wb_len, wb_map; int wb_nc, wb_uc; } Surf;   /* wb_scale: a depth download's scale */   /* a download not yet in guest memory: in set wb_set's ring */   /* read_back: a depth target whose bytes the game copies (GX), written back too */   /* clear_px: RGBA8, or float depth; clear_st: stencil;
                                                                           down: guest-size copy for write-back when cur_scale > 1;
                                                                           sub: a depth window into a larger depth target (see depth_window);
@@ -650,8 +651,20 @@ static void surf_writeback(Surf *s, const uint8_t *src) { surf_detile(s, src, g_
 /* a target's newest download into guest memory (waiting for its batch first) */
 unsigned long long g_prof_wait_why[5];   /* PWR_GX_STATS: GPU waits by cause: 0 texture/target, 1 GX command, 2 set reuse (its write-backs), 3 VBlank, 4 set reuse (fence) */
 static int wb_why;
+/* A color target's bytes stay on the GPU until something asks for them (2026-12-12, #119). Every batch used to copy each
+   target it drew into host memory, and the VBlank put those into guest memory, in case the game's own code looked there: on
+   a Mali-G57 8-12 ms of every frame. It never looks (PWR_VK_LAND_CHECK: no access in 35,000 targets of menus, the
+   prologue, play, the pause menu and four areas), and what does need them asks first (a texture over them, a GX operation,
+   a saved state: wb_complete), which hardly ever happens in play: then they are fetched, waiting for the GPU.
+   PWR_VK_EAGER_WB=1 (or PWR_VK_SYNC=1): each batch copies them and the VBlank lands them, as before. */
+static int wb_eager(void) {
+    static int on = -1; if (on < 0) on = getenv("PWR_VK_EAGER_WB") != NULL || getenv("PWR_VK_SYNC") != NULL;
+    return on;
+}
+static void target_fetch(Surf *s);
 static void wb_complete(Surf *s) {
     if (!s->wb_pending) return;
+    if (s->wb_pending == 2) { uint64_t t0 = prof_ns(); s->wb_pending = 0; target_fetch(s); g_prof_wb_ns += prof_ns() - t0; return; }
     uint64_t t0 = prof_ns();
     BatchSet *b = &sets[s->wb_set];
     if (b->in_flight) { uint64_t f0 = prof_ns(); GX_WAIT("waiting for the GPU to finish an earlier batch (its set reused)", gx_fence_wait(&b->fence)); uint64_t d = prof_ns() - f0; g_prof_fence_ns += d; g_prof_wait_why[wb_why] += d; }
@@ -695,13 +708,54 @@ void pica_vk_sync_range(uint32_t start, uint32_t end) {
     wb_why = 0;
 }
 void pica_vk_sync_all(void) { GL_FWD_VOID(pica_gl_sync_all()); if (state != 1) return; aliases_writeback(0, 0xFFFFFFFFu, 1); if (pending_any()) wb_complete_range(0, 0xFFFFFFFFu, NULL); }
+#ifdef _WIN32
+/* PWR_VK_LAND_CHECK=1 (Windows; a test, #119): does the game's own code read a target's bytes? The pages of each color
+   target are closed as its batch is submitted, its bytes only on the GPU then, and stay closed until something touches
+   them: an access opens the page and is logged, with the place, when it came from the game's code (msr_aot.dll); the
+   port's own are counted, each place logged once (a read there would be one that does not ask first). */
+#include <windows.h>
+static volatile LONG lc_game, lc_host, lc_closed;
+static LONG CALLBACK lc_fault(EXCEPTION_POINTERS *x) {
+    const EXCEPTION_RECORD *r = x->ExceptionRecord;
+    if (r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || r->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
+    const uintptr_t at = (uintptr_t)r->ExceptionInformation[1], base = (uintptr_t)g_mem;
+    if (at < base + 0x1F000000u || at >= base + 0x1F600000u) return EXCEPTION_CONTINUE_SEARCH;
+    DWORD old; if (!VirtualProtect((void *)(at & ~(uintptr_t)4095), 4096, PAGE_READWRITE, &old)) return EXCEPTION_CONTINUE_SEARCH;   /* (not committed yet: runtime.c) */
+    HMODULE m = NULL; char name[260] = "";
+    GetModuleHandleExA(6 /* FROM_ADDRESS | UNCHANGED_REFCOUNT */, (LPCSTR)r->ExceptionAddress, &m); if (m) GetModuleFileNameA(m, name, sizeof name);
+    if (strstr(name, "msr_aot")) {
+        if (InterlockedIncrement(&lc_game) <= 200) fprintf(stderr, "land check: the game's code %s %08x (at msr_aot+%llx)\n", r->ExceptionInformation[0] ? "writes" : "reads",
+                                                          (unsigned)(at - base), (unsigned long long)((uintptr_t)r->ExceptionAddress - (uintptr_t)m));
+    } else {   /* (the port's own: each place once) */
+        static void *at_[64]; static volatile LONG n_; int k = 0; const LONG n = n_;
+        InterlockedIncrement(&lc_host);
+        while (k < n && k < 64 && at_[k] != r->ExceptionAddress) k++;
+        if (k == n && k < 64) { at_[k] = r->ExceptionAddress; n_ = k + 1;
+            fprintf(stderr, "land check: the port %s %08x (at %s+%llx)\n", r->ExceptionInformation[0] ? "writes" : "reads", (unsigned)(at - base),
+                    strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name, (unsigned long long)((uintptr_t)r->ExceptionAddress - (uintptr_t)m)); }
+    }
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+static void land_check(const Surf *s) {
+    static int on = -1;
+    if (on < 0) { on = getenv("PWR_VK_LAND_CHECK") != NULL; if (on) AddVectoredExceptionHandler(1, lc_fault); }
+    if (!on) return;
+    if (s->addr < 0x1F000000u || s->addr >= 0x1F600000u) { static int told; if (told++ < 20) fprintf(stderr, "land check: a target outside video memory: %08x %ux%u\n", s->addr, s->w, s->h); return; }
+    const uint32_t a = (s->addr + 4095) & ~4095u, e = (s->addr + surf_size(s)) & ~4095u; DWORD old;
+    if (e > a && VirtualProtect(g_mem + a, e - a, PAGE_NOACCESS, &old) && InterlockedIncrement(&lc_closed) % 1000 == 0)
+        fprintf(stderr, "land check: %ld targets closed, %ld accesses by the game's code, %ld by the port's\n", lc_closed, lc_game, lc_host);
+}
+#else
+static void land_check(const Surf *s) { (void)s; }
+#endif
 /* the VBlank tick: the downloads whose batches have finished land; nothing waits for the GPU */
 void pica_vk_sync_ready(void) {
     GL_FWD_VOID(pica_gl_sync_ready());
     if (state != 1) return;
+    if (!wb_eager()) return;
     for (int i = 0; i < nsurf; i++) {
         Surf *s = &surfs[i];
-        if (s->wb_pending && (!sets[s->wb_set].in_flight || (done_reached(s->wb_set) && gx_fence_done(sets[s->wb_set].fence)))) wb_complete(s);
+        if (s->wb_pending == 1 && (!sets[s->wb_set].in_flight || (done_reached(s->wb_set) && gx_fence_done(sets[s->wb_set].fence)))) wb_complete(s);
     }
 }
 void pica_vk_alias_discard(uint32_t start, uint32_t end);
@@ -730,7 +784,7 @@ static void set_next(void) {
     BatchSet *b = &sets[cur_set];
     if (b->in_flight) {
         wb_why = 2;
-        for (int i = 0; i < nsurf; i++) if (surfs[i].wb_pending && surfs[i].wb_set == cur_set) wb_complete(&surfs[i]);   /* its ring is used again */
+        for (int i = 0; i < nsurf; i++) if (surfs[i].wb_pending == 1 && surfs[i].wb_set == cur_set) wb_complete(&surfs[i]);   /* its ring is used again */
         wb_why = 0;
         uint64_t f0 = prof_ns(); GX_WAIT("waiting for the GPU to finish a batch (its write-backs)", gx_fence_wait(&b->fence)); uint64_t d = prof_ns() - f0; g_prof_fence_ns += d; g_prof_wait_why[4] += d;
         vkResetFences(dev, 1, &b->fence); b->in_flight = 0;
@@ -871,6 +925,43 @@ static int aliases_touch(uint32_t start, uint32_t end) {
     for (int i = 0; i < MAX_ALIAS; i++) { CopyAlias *a = &aliases[i]; if (a->valid && a->deferred && start < a->addr + a->span && a->addr < end) return 1; }
     return 0;
 }
+/* an image of W x H guest pixels into mat_buf, filtered to the guest size on the GPU; waits for it. 0: done */
+static int mat_fetch(VkImage from, uint32_t W, uint32_t H) {
+    const uint32_t S = (uint32_t)cur_scale;
+    if (!mat_img.img || !mat_buf.buf) {
+        if (img_create(&mat_img, 1024, 1024, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT) ||
+            ring_init(&mat_buf, 1024u * 1024u * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT, 1)) { fprintf(stderr, "pica_vk: write-backs on request unavailable\n"); return -1; }
+    }
+    if (W > 1024 || H > 1024) return -1;
+    VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
+    vkResetCommandBuffer(cb_mat, 0); vkBeginCommandBuffer(cb_mat, &bi);
+    { static uint32_t copies; vk_mark(cb_mat, VKM_COPY, ++copies); }
+    static int fresh = 1; if (fresh) { to_general(cb_mat, mat_img.img, VK_IMAGE_ASPECT_COLOR_BIT); fresh = 0; }
+    barrier_all(cb_mat, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+    VkImageBlit bl = { .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .srcOffsets = { { 0, 0, 0 }, { (int)(W * S), (int)(H * S), 1 } },
+                       .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .dstOffsets = { { 0, 0, 0 }, { (int)W, (int)H, 1 } } };
+    vkCmdBlitImage(cb_mat, from, VK_IMAGE_LAYOUT_GENERAL, mat_img.img, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_LINEAR);
+    barrier_all(cb_mat, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    VkBufferImageCopy cp = { .bufferOffset = 0, .bufferRowLength = W, .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageExtent = { W, H, 1 } };
+    vkCmdCopyImageToBuffer(cb_mat, mat_img.img, VK_IMAGE_LAYOUT_GENERAL, mat_buf.buf, 1, &cp);
+    barrier_all(cb_mat, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+    vkEndCommandBuffer(cb_mat);
+    if (video_queue_submit(1, &cb_mat, mat_fence)) return -1;
+    GX_WAIT("waiting for the GPU to finish a copy", gx_fence_wait(&mat_fence)); vkResetFences(dev, 1, &mat_fence);
+    if (mat_buf.noncoherent) dl_invalidate(mat_buf.mem, mat_buf.size, 0, (VkDeviceSize)W * H * 4);
+    return 0;
+}
+unsigned g_vk_target_fetches;   /* main.c's load lines */
+/* (wb_complete) One asked for three times, each within 100 batches (some ten frames) of the last, is copied with each
+   batch from then on: no wait. Quick saves, which ask for every target, are further apart. */
+static void target_fetch(Surf *s) {
+    g_vk_target_fetches++;
+    if ((uint32_t)batch_no - s->wb_asked_at > 100) s->wb_asked = 0;
+    s->wb_asked_at = (uint32_t)batch_no;
+    if (++s->wb_asked == 3) fprintf(stderr, "pica_vk: the target at %08x (%ux%u) is read back again and again: copied as it is drawn from now on\n", s->addr, s->w, s->h);
+    if (!s->im.img || mat_fetch(s->im.img, s->w, s->h)) return;
+    surf_writeback(s, mat_buf.ptr);
+}
 /* an alias's image -> its guest bytes (the texture's tiled RGBA8, the part the GX operation wrote): filtered to the guest
    size on the GPU, then tiled here. Waits for the GPU (rare: nothing reads these bytes in the usual frame). */
 static void alias_writeback(CopyAlias *a, int can_flush) {
@@ -880,29 +971,8 @@ static void alias_writeback(CopyAlias *a, int can_flush) {
         pica_vk_flush();
     }
     a->deferred = 0;
-    uint32_t W = a->w, H = a->h, S = (uint32_t)cur_scale;
-    if (!mat_img.img || !mat_buf.buf) {
-        if (img_create(&mat_img, 1024, 1024, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT) ||
-            ring_init(&mat_buf, 1024u * 1024u * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT, 1)) { fprintf(stderr, "pica_vk: alias write-back unavailable\n"); return; }
-    }
-    if (W > 1024 || H > 1024) return;
-    VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
-    vkResetCommandBuffer(cb_mat, 0); vkBeginCommandBuffer(cb_mat, &bi);
-    { static uint32_t copies; vk_mark(cb_mat, VKM_COPY, ++copies); }
-    static int fresh = 1; if (fresh) { to_general(cb_mat, mat_img.img, VK_IMAGE_ASPECT_COLOR_BIT); fresh = 0; }
-    barrier_all(cb_mat, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
-    VkImageBlit bl = { .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .srcOffsets = { { 0, 0, 0 }, { (int)(W * S), (int)(H * S), 1 } },
-                       .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .dstOffsets = { { 0, 0, 0 }, { (int)W, (int)H, 1 } } };
-    vkCmdBlitImage(cb_mat, a->im.img, VK_IMAGE_LAYOUT_GENERAL, mat_img.img, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_LINEAR);
-    barrier_all(cb_mat, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-    VkBufferImageCopy cp = { .bufferOffset = 0, .bufferRowLength = W, .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageExtent = { W, H, 1 } };
-    vkCmdCopyImageToBuffer(cb_mat, mat_img.img, VK_IMAGE_LAYOUT_GENERAL, mat_buf.buf, 1, &cp);
-    barrier_all(cb_mat, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
-    vkEndCommandBuffer(cb_mat);
-    VkResult r = video_queue_submit(1, &cb_mat, mat_fence);
-    if (r) return;
-    GX_WAIT("waiting for the GPU to finish a copy", gx_fence_wait(&mat_fence)); vkResetFences(dev, 1, &mat_fence);
-    if (mat_buf.noncoherent) dl_invalidate(mat_buf.mem, mat_buf.size, 0, (VkDeviceSize)W * H * 4);
+    const uint32_t W = a->w, H = a->h;
+    if (mat_fetch(a->im.img, W, H)) return;
     /* image row j = memory row H - 1 - j (tex_upload's order); the copy wrote memory rows 0..ch-1, columns 0..cw-1 */
     static const uint8_t mx2[8] = { 0, 1, 4, 5, 16, 17, 20, 21 }, my2[8] = { 0, 2, 8, 10, 32, 34, 40, 42 };
     const uint8_t *src = mat_buf.ptr; uint8_t *base = g_mem + a->addr;
@@ -2035,8 +2105,9 @@ static void pica_vk_flush_(void) {
                               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     for (int i = 0; i < nsurf; i++) {
         Surf *s = &surfs[i];
-        s->dl_off = UINT64_MAX;
+        s->dl_off = UINT64_MAX; s->wb_fetch = 0;
         if (s->dirty_batch != batch_no) continue;
+        if (!s->depth && !wb_eager() && s->wb_asked < 3) { s->wb_fetch = 1; continue; }
         if (s->depth) {   /* depth (and stencil): from a 1x copy (nearest) when the format blits, else at the internal resolution */
             if (!s->read_back || s->sub) continue;
             VkImage from = s->im.img; uint32_t ds = (uint32_t)cur_scale;
@@ -2065,7 +2136,7 @@ static void pica_vk_flush_(void) {
             continue;
         }
         s->dl_off = ring_alloc(&dlbuf, (VkDeviceSize)s->w * s->h * 4, 16); s->dl_len = (VkDeviceSize)s->w * s->h * 4;
-        if (s->dl_off == UINT64_MAX) { fprintf(stderr, "pica_vk: download ring full, target %08x not written back\n", s->addr); continue; }
+        if (s->dl_off == UINT64_MAX) { s->wb_fetch = 1; continue; }   /* (no room in the ring: fetched if it is asked for) */
         VkImage from = s->im.img;
         if (cur_scale > 1 && s->down.img) {   /* higher internal resolution: filter down to the guest size first */
             int S = cur_scale;
@@ -2093,6 +2164,7 @@ static void pica_vk_flush_(void) {
     /* the downloads land in guest memory when something reads there (wb_complete), PWR_VK_SYNC=1: now, as before */
     for (int i = 0; i < nsurf; i++) {
         Surf *s = &surfs[i];
+        if (!r && s->wb_fetch) { s->wb_pending = 2; s->wb_set = cur_set; land_check(s); }
         if (r || s->dl_off == UINT64_MAX) continue;
         s->wb_pending = 1; s->wb_set = cur_set; s->wb_ptr = dlbuf.ptr + s->dl_off;   /* an older pending download is out of date */
         s->wb_mem = dlbuf.mem; s->wb_off = s->dl_off; s->wb_len = s->dl_len; s->wb_map = dlbuf.size; s->wb_nc = dlbuf.noncoherent; s->wb_uc = dlbuf.uncached;

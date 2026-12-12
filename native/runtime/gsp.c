@@ -376,11 +376,10 @@ void gsp_vblank(void) {
        PWR_LAND_AFTER_VBLANK=1: after, as before. */
     static int after = -1; if (after < 0) after = getenv("PWR_LAND_AFTER_VBLANK") != NULL;
     if (after) deliver_vblank();
-    {   /* render targets' downloads still on their way land once a frame, while the worker is idle (the game's own code could
-           read a target; on a 3DS the GPU has written it long before). PWR_VK_NO_VBLANK_WB=1: not here */
-        static int off = -1; if (off < 0) off = getenv("PWR_VK_NO_VBLANK_WB") != NULL;
+    {   /* PWR_VK_EAGER_WB=1: render targets' downloads still on their way land once a frame, while the worker is idle. Not
+           otherwise since 2026-12-12: the game's own code never reads a target (#119, pica_vk.c wb_eager) */
         const uint64_t l0 = gxs_now();
-        if (!off && !gx_busy) pica_vk_sync_ready();   /* never waits for the GPU */
+        if (!gx_busy) pica_vk_sync_ready();   /* never waits for the GPU */
         const uint64_t land = gxs_now() - l0;
         if (!after) deliver_vblank();
         vb_hold_note(h0, land);
