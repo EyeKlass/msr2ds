@@ -48,7 +48,7 @@ static inline uint32_t pica_sc_texen(void) {
    share a pipeline: out[0] 0x1C3, [1] 0x1C4, [2] 0x1C2's light count - 1, [3] 0x1D9's light ids, [4] 0x1D0 (absolute
    inputs), [5] 0x1D1 (input selectors), [6] 0x1D2 (scales), [7] each light's 0x149 bits 0-3 at nibble id. */
 static inline void pica_sc_light(uint32_t out[8]) {
-    static const uint8_t ok[9] = { 0x41, 0x49, 0x43, 0x4a, 0, 0x73, 0x79, 0x4b, 0x7b };   /* LUTs each 0x1C3 configuration has (pica.frag sampler_ok) */
+    static const uint8_t ok[9] = { 0x41, 0x48, 0x43, 0x0b, 0x73, 0x79, 0x4b, 0x4b, 0x7b };   /* LUTs each 0x1C3 configuration has (pica.frag sampler_ok) */
     static const uint8_t dis_bit[7] = { 16, 17, 18, 19, 22, 21, 20 };                    /* 0x1C4: each LUT's off bit */
     const uint32_t c0 = pica_regs[0x1C3], c1 = pica_regs[0x1C4], cfg = c0 >> 4 & 15, n = (pica_regs[0x1C2] & 7) + 1;
     uint32_t have = 0, nib = 0, perm = 0, lcfg = 0, c1m = 0;
