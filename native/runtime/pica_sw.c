@@ -687,7 +687,7 @@ static float lut_lookup(int lut, int index, float delta) {
 }
 /* LUT samplers that each lighting configuration (config0 bits 4-7) provides; bit n = sampler n */
 static int sampler_ok(int cfg, int smp) {
-    static const uint8_t ok[16] = { 0x41, 0x49, 0x43, 0x4a, 0, 0x73, 0x79, 0x4b, 0x7b };
+    static const uint8_t ok[16] = { 0x41, 0x48, 0x43, 0x0b, 0x73, 0x79, 0x4b, 0x4b, 0x7b };
     return (ok[cfg & 15] >> smp) & 1;
 }
 static const float lut_scales[8] = { 1, 2, 4, 8, 0, 0, 0.25f, 0.5f };

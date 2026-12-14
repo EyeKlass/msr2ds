@@ -92,8 +92,12 @@ float lut_lookup(uint l, uint idx, float d) {
     return float(e & 0xfffu) / 4095.0 + float(diff) / 2047.0 * d;
 }
 vec3 light_color(uint v) { return vec3(float((v >> 20) & 255u), float((v >> 10) & 255u), float(v & 255u)) / 255.0; }
+// the lighting tables each configuration (0x1C3 bits 4-7) has, a bit each: 0 D0, 1 D1, 3 Fresnel, 4-6 reflection blue, green,
+// red (as Azahar's IsLightingSamplerSupported). Configurations 1 and 3-6 were wrong until 2026-12-13: 3 went without D0, its
+// highlights' falloff, so they lay at full strength over everything lit (found on A Link Between Worlds, albs #12, against
+// Azahar at the same spot)
 bool sampler_ok(uint cfg, uint smp) {
-    const uint ok[9] = uint[9](0x41u, 0x49u, 0x43u, 0x4au, 0u, 0x73u, 0x79u, 0x4bu, 0x7bu);
+    const uint ok[9] = uint[9](0x41u, 0x48u, 0x43u, 0x0bu, 0x73u, 0x79u, 0x4bu, 0x4bu, 0x7bu);
     return cfg < 9u && ((ok[cfg] >> smp) & 1u) != 0u;
 }
 #ifdef GENERIC_SELECTS
@@ -104,8 +108,8 @@ bool sampler_ok(uint cfg, uint smp) {
 // it (its six stages without lighting 54 ms, one stage 7.6), the light loop about 15 ms. Elsewhere the shader is as it
 // was (its SPIR-V byte for byte): untried there, and Adreno's compiler has crashed on changes to the light loop (#37, #58).
 uint sampler_bits(uint cfg) {   // sampler_ok's table as a bit per LUT
-    return cfg == 0u ? 0x41u : cfg == 1u ? 0x49u : cfg == 2u ? 0x43u : cfg == 3u ? 0x4au : cfg == 5u ? 0x73u :
-           cfg == 6u ? 0x79u : cfg == 7u ? 0x4bu : cfg == 8u ? 0x7bu : 0u;
+    return cfg == 0u ? 0x41u : cfg == 1u ? 0x48u : cfg == 2u ? 0x43u : cfg == 3u ? 0x0bu : cfg == 4u ? 0x73u :
+           cfg == 5u ? 0x79u : cfg == 6u || cfg == 7u ? 0x4bu : cfg == 8u ? 0x7bu : 0u;
 }
 #define HAVE(s) ((have & (1u << s)) != 0u)
 #else
