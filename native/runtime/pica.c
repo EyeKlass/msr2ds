@@ -17,51 +17,63 @@ uint32_t pica_regs[PICA_REG_COUNT];
 void pica_sw_write(uint32_t id, uint32_t v);
 void pica_sw_draw(int indexed);
 void pica_sw_imm_flush(void);
+void pica_sw_uniforms(const void *words, uint32_t n);
 static uint32_t n_lists, n_draws;
 static pthread_mutex_t P = PTHREAD_MUTEX_INITIALIZER;
 
 static FILE *dump_f; static long dump_list = -1;
 
 static int jump_req = -1;   /* write_reg: the list jumps to command buffer 0 or 1 (0x23C, 0x23D) */
-static void write_reg(uint32_t id, uint32_t value, uint32_t mask) {
+/* PWR_PICA_REGLOG=<hex reg>[,<hex reg>...]: log every write to those registers with the list number */
+static long reglog[8]; static int reglog_n = -1;   /* -1: not looked yet */
+extern uint32_t pica_imm_n;   /* pica_sw.c: immediate-mode vertices waiting for their draw */
+#define RARE(x) __builtin_expect(!!(x), 0)
+static __attribute__((noinline)) void write_reg_tests(uint32_t id, uint32_t value, uint32_t mask) {
+    if (reglog_n < 0) { const char *e = getenv("PWR_PICA_REGLOG"); reglog_n = 0; while (e && *e && reglog_n < 8) { char *x; reglog[reglog_n++] = strtol(e, &x, 16); e = *x ? x + 1 : x; } }
     if (dump_f) fprintf(dump_f, "%03x %08x %x\n", id, value, mask);
-    {   /* PWR_PICA_REGLOG=<hex reg>[,<hex reg>...]: log every write to those registers with the list number */
-        static long rl[8]; static int nrl = -1;
-        if (nrl < 0) { const char *e = getenv("PWR_PICA_REGLOG"); nrl = 0; while (e && *e && nrl < 8) { char *x; rl[nrl++] = strtol(e, &x, 16); e = *x ? x + 1 : x; } }
-        for (int i = 0; i < nrl; i++)
-            if (rl[i] == (long)id) fprintf(stderr, "pica: list %u reg %03x = %08x mask %x (fb %08x)\n", n_lists, id, value, mask, regs[0x11D]);
+    for (int i = 0; i < reglog_n; i++)
+        if (reglog[i] == (long)id) fprintf(stderr, "pica: list %u reg %03x = %08x mask %x (fb %08x)\n", n_lists, id, value, mask, regs[0x11D]);
+}
+static __attribute__((noinline)) void write_reg_proctex(uint32_t id, uint32_t value) {
+    static int seen; if (!seen) { seen = 1; fprintf(stderr, "pica: first procedural texture register write %03x = %08x, list %u\n", id, value, n_lists); }
+}
+static const uint32_t byte_mask[16] = {   /* a header's byte enables as bits */
+    0x00000000, 0x000000ff, 0x0000ff00, 0x0000ffff, 0x00ff0000, 0x00ff00ff, 0x00ffff00, 0x00ffffff,
+    0xff000000, 0xff0000ff, 0xff00ff00, 0xff00ffff, 0xffff0000, 0xffff00ff, 0xffffff00, 0xffffffff };
+/* a draw (0x22E, 0x22F): out of line, so the writes around it save no registers for it */
+static __attribute__((noinline)) void write_reg_draw(uint32_t id) {
+    {   /* first real use of fog / gas / stencil (none seen in the title, menus, trial flight or the first mission): say where */
+        static int seen[3]; int fm = regs[0x0E0] & 7, k = fm == 5 ? 0 : fm == 7 ? 1 : (regs[0x105] & 1) && (regs[0x116] & 3) == 3 ? 2 : -1;
+        if (k >= 0 && !seen[k]) { seen[k] = 1; static const char *nm[3] = { "fog", "gas (not implemented)", "stencil" };
+            fprintf(stderr, "pica: first draw with %s, list %u, color buffer %08x, 0x0E0=%08x 0x105=%08x 0x106=%08x\n", nm[k], n_lists, regs[0x11D] << 3, regs[0x0E0], regs[0x105], regs[0x106]); }
+        static int seen_pt;   /* texture unit 3 = procedural texture (not implemented; the game never looks up its uniforms) */
+        if ((regs[0x080] & 0x400) && !seen_pt) { seen_pt = 1;
+            fprintf(stderr, "pica: first draw with a procedural texture (not implemented), list %u, color buffer %08x, 0x080=%08x 0x0A8=%08x\n", n_lists, regs[0x11D] << 3, regs[0x080], regs[0x0A8]); }
     }
+    /* renderer checks without a scene that uses these: PWR_TEST_FOG=1 forces fog on 3D draws (red, full at the far plane), PWR_TEST_STENCIL=1
+       lets only the first fragment drawn at each pixel through (stencil == 0, increment on pass) on D24S8 targets */
+    static int tfog = -1, tst; if (tfog < 0) { tfog = getenv("PWR_TEST_FOG") != NULL; tst = getenv("PWR_TEST_STENCIL") != NULL;
+        /* z-buffer depth sits at 0.99+ for most of a scene: no fog up to entry 127, which ramps to full fog over depth 0.992-1 */
+        if (tfog) for (int i = 0; i < 128; i++) { extern uint32_t fog_lut[128]; fog_lut[i] = 2047u << 13 | (i == 127 ? (uint32_t)-2047 & 0x1fff : 0); } }
+    uint32_t s0e0 = regs[0x0E0], s0e1 = regs[0x0E1], s105 = regs[0x105], s106 = regs[0x106];
+    if (tfog && (regs[0x107] & 1)) { regs[0x0E0] = (regs[0x0E0] & ~7u) | 5; regs[0x0E1] = 0x0000ff; }   /* depth-tested (3D) draws only */
+    if (tst) { regs[0x105] = 1 | 2 << 4 | 0xffu << 8 | 0u << 16 | 0xffu << 24; regs[0x106] = 3u << 8; }
+    n_draws++; pica_sw_draw(id == 0x22F);
+    if (tfog || tst) { regs[0x0E0] = s0e0; regs[0x0E1] = s0e1; regs[0x105] = s105; regs[0x106] = s106; }
+}
+/* Thousands of these run a frame, so what is seldom on costs one look */
+static void write_reg(uint32_t id, uint32_t value, uint32_t mask) {
+    if (RARE(dump_f || reglog_n)) write_reg_tests(id, value, mask);
     if (id >= PICA_REG_COUNT) return;
-    if (id >= 0x0A8 && id <= 0x0B7 && value) {   /* procedural texture registers: say so the first time */
-        static int seen; if (!seen) { seen = 1; fprintf(stderr, "pica: first procedural texture register write %03x = %08x, list %u\n", id, value, n_lists); }
-    }
+    if (RARE(id - 0x0A8u < 0x10 && value)) write_reg_proctex(id, value);   /* procedural texture registers: say so the first time */
     /* immediate-mode vertices are drawn with the state they were sent under */
-    if (id < 0x232 || id > 0x235) pica_sw_imm_flush();
-    uint32_t m = (mask & 1 ? 0xffu : 0) | (mask & 2 ? 0xff00u : 0) | (mask & 4 ? 0xff0000u : 0) | (mask & 8 ? 0xff000000u : 0);
+    if (RARE(pica_imm_n) && (id < 0x232 || id > 0x235)) pica_sw_imm_flush();
+    const uint32_t m = byte_mask[mask & 15];
     regs[id] = (regs[id] & ~m) | (value & m);
     if (id >= 0x232 || (id >= 0x1C5 && id <= 0x1CF) || id == 0x0E6 || (id >= 0x0E8 && id <= 0x0EF)) pica_sw_write(id, regs[id]);
     /* any write starts the draw, whatever its value (as on the PICA and in Azahar; from 3DNewLand, where Super Mario 3D
        Land's effect library writes 0 and its particles were never drawn) */
-    if (id == 0x22E || id == 0x22F) {
-        {   /* first real use of fog / gas / stencil (none seen in the title, menus, trial flight or the first mission): say where */
-            static int seen[3]; int fm = regs[0x0E0] & 7, k = fm == 5 ? 0 : fm == 7 ? 1 : (regs[0x105] & 1) && (regs[0x116] & 3) == 3 ? 2 : -1;
-            if (k >= 0 && !seen[k]) { seen[k] = 1; static const char *nm[3] = { "fog", "gas (not implemented)", "stencil" };
-                fprintf(stderr, "pica: first draw with %s, list %u, color buffer %08x, 0x0E0=%08x 0x105=%08x 0x106=%08x\n", nm[k], n_lists, regs[0x11D] << 3, regs[0x0E0], regs[0x105], regs[0x106]); }
-            static int seen_pt;   /* texture unit 3 = procedural texture (not implemented; the game never looks up its uniforms) */
-            if ((regs[0x080] & 0x400) && !seen_pt) { seen_pt = 1;
-                fprintf(stderr, "pica: first draw with a procedural texture (not implemented), list %u, color buffer %08x, 0x080=%08x 0x0A8=%08x\n", n_lists, regs[0x11D] << 3, regs[0x080], regs[0x0A8]); }
-        }
-        /* renderer checks without a scene that uses these: PWR_TEST_FOG=1 forces fog on 3D draws (red, full at the far plane), PWR_TEST_STENCIL=1
-           lets only the first fragment drawn at each pixel through (stencil == 0, increment on pass) on D24S8 targets */
-        static int tfog = -1, tst; if (tfog < 0) { tfog = getenv("PWR_TEST_FOG") != NULL; tst = getenv("PWR_TEST_STENCIL") != NULL;
-            /* z-buffer depth sits at 0.99+ for most of a scene: no fog up to entry 127, which ramps to full fog over depth 0.992-1 */
-            if (tfog) for (int i = 0; i < 128; i++) { extern uint32_t fog_lut[128]; fog_lut[i] = 2047u << 13 | (i == 127 ? (uint32_t)-2047 & 0x1fff : 0); } }
-        uint32_t s0e0 = regs[0x0E0], s0e1 = regs[0x0E1], s105 = regs[0x105], s106 = regs[0x106];
-        if (tfog && (regs[0x107] & 1)) { regs[0x0E0] = (regs[0x0E0] & ~7u) | 5; regs[0x0E1] = 0x0000ff; }   /* depth-tested (3D) draws only */
-        if (tst) { regs[0x105] = 1 | 2 << 4 | 0xffu << 8 | 0u << 16 | 0xffu << 24; regs[0x106] = 3u << 8; }
-        n_draws++; pica_sw_draw(id == 0x22F);
-        if (tfog || tst) { regs[0x0E0] = s0e0; regs[0x0E1] = s0e1; regs[0x105] = s105; regs[0x106] = s106; }
-    }
+    if (id == 0x22E || id == 0x22F) { write_reg_draw(id); return; }
     if (id == 0x23C || id == 0x23D) jump_req = (int)(id - 0x23C);   /* a jump to command buffer 0 or 1 (pica_run_buf) */
 }
 
@@ -99,6 +111,14 @@ void pica_run_buf(const uint8_t *buf, uint32_t va, uint32_t size) {
     while (p + 8 <= end) {
         uint32_t param = LW(p), hdr = LW(p + 4);
         uint32_t id = hdr & 0xffff, mask = (hdr >> 16) & 15, extra = (hdr >> 20) & 0xff, consec = hdr >> 31;
+        if (extra && !consec && id - 0x2C1u < 8 && mask == 15 && !dump_f && !reglog_n && !pica_imm_n) {
+            /* a run of float uniform words to one port: what write_reg does with each, without asking again every time */
+            const uint8_t *more = buf + (p + 8 - va);
+            pica_sw_uniforms(&param, 1); pica_sw_uniforms(more, extra);
+            memcpy(&regs[id], more + 4 * (extra - 1), 4);
+            p += 8 + 4 * extra + (extra & 1 ? 4 : 0);
+            continue;
+        }
         write_reg(id, param, mask);
         p += 8;
         for (uint32_t i = 0; i < extra && jump_req < 0; i++, p += 4) write_reg(consec ? id + 1 + i : id, LW(p), mask);

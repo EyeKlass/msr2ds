@@ -4,7 +4,7 @@
 # Compilers: GCC or Clang (MinGW-w64 on Windows). Needs SDL3, Vulkan headers and loader, glslc.
 cmake_minimum_required(VERSION 3.16)
 project(msr_native C CXX)
-set(MSR_NATIVE_VERSION "2.5.8a")   # the launcher shows it; the native code's module.json records it
+set(MSR_NATIVE_VERSION "2.5.8b")   # the launcher shows it; the native code's module.json records it
 # Where the launcher looks for newer releases (GitHub owner/repository; its releases must be public): their packages,
 # as tools/package names them, update the installation in place (launcher.cpp)
 set(MSR_UPDATE_REPO "gminustwo/msr2ds" CACHE STRING "GitHub repository whose releases the launcher offers as updates")
@@ -209,6 +209,8 @@ if (ANDROID)
     target_link_libraries(msr-native PRIVATE android log)
     # The guest's floating point as the 3DS computes it: no fused multiply-adds (AArch64 compilers fuse by default)
     target_compile_options(msr-native PRIVATE -ffp-contract=off)
+    # its own functions and variables without a table lookup for each use (the game's library still finds them)
+    target_link_options(msr-native PRIVATE "LINKER:-Bsymbolic")
 else()
     add_executable(msr-native ${MSR_NATIVE_SOURCES})
     if (MSR_A64 AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
