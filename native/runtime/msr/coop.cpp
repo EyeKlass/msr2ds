@@ -7,7 +7,7 @@
 //
 // PWR_COOP_HOST=<port>, PWR_COOP_JOIN=<port> (tests only): two copies on this computer. PWR_COOP_SERVER=<address>: through a
 // connection server there (tools/coop-server); PWR_COOP_RELAY=1: never directly.
-// PWR_COOP_TIMES=1 (tests only): what the co-op costs the game's thread.
+// PWR_COOP_TIMES=1 (tests only): what the co-op costs the game's thread. PWR_COOP_OFF=1: none of it, not even its hooks.
 // PWR_COOP_CONSOLE=<file> (tests only): when the file is there, its lines run on the game's thread, the results go to the
 // log and to <file>.out, and the file is removed:
 //   lua <code>               its value, or the error
@@ -165,7 +165,7 @@ void Tick(CPU* c) {
             else FightMessage(c, message, area);
         }
         if (k_abandoned()) return;
-        if (ready) FightTick(c, area, PartnerHere());
+        FightTick(c, area, ready && PartnerHere());
         if (k_abandoned()) return;
     }
     PartnerTick(c, linking, layer, area);
@@ -173,6 +173,18 @@ void Tick(CPU* c) {
 
 void Frame(CPU* c) {
     if (console) ConsoleTick(c);
+    // A mod that changes the game's code (Randovania's gives items and events another meaning as well) is in place only
+    // after the hooks are: looked at on the first frame
+    static bool looked = false;
+    if (!looked) {
+        looked = true;
+        if (rt_code_is_modded()) {
+            available = linking = false;
+            coop_net_close();
+            std::fprintf(stderr, "coop: not available: a mod changes the game's code\n");
+        }
+    }
+    if (!available) return;
     Answer();
     if ((!linking && echo <= 0) || k_abandoned()) return;
     static const bool timed = std::getenv("PWR_COOP_TIMES") != nullptr;
@@ -191,6 +203,7 @@ void Frame(CPU* c) {
 }   // namespace
 
 extern "C" void msr_coop_install(void) {
+    if (std::getenv("PWR_COOP_OFF")) return;   // (tests: what its hooks cost a game without co-op)
     console = std::getenv("PWR_COOP_CONSOLE");
     if (const char* frames = std::getenv("PWR_COOP_ECHO")) echo = std::atoi(frames);
     const char* host = std::getenv("PWR_COOP_HOST");

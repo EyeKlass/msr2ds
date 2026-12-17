@@ -435,6 +435,11 @@ bool coop_net_open(const CoopLink& link) {
 
 void coop_net_close() {
     if (sock == NoSock) return;
+    // what is still on its way first: an item taken just before the game ends is the partner's too
+    for (const double until = Now() + 2; Now() < until; std::this_thread::sleep_for(std::chrono::milliseconds(5))) {
+        const std::lock_guard<std::mutex> guard(lock);
+        if (!partner || told_gone || out.empty()) break;
+    }
     stopping = true;
     if (runner) { runner->join(); delete runner; runner = nullptr; }
     for (int i = 0; partner && i < 3; ++i) {

@@ -529,7 +529,7 @@ Good to know:
 - While your partner is there, the view is 16:9 at the normal zoom and save states are off.
 - You can be in different areas; you then don't see each other, but what you find is still shared.
 - Each game moves its own enemies, so an enemy can stand somewhere else on your partner's screen.
-- A suit your partner finds protects you at once; you see it on from the next area you enter.
+- A suit your partner finds is yours as well, and you wear it at once.
 - The map is not shared. Co-op does not work together with Randovania or another mod that changes the game's code.
 
 ## Extras

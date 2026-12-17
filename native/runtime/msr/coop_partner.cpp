@@ -137,12 +137,18 @@ void SetPose(CPU* c, u32 actor, const Pose& pose) {
     CallGame(c, SkeletonUpdate, {{skeleton, 1}, {0.f}});
 }
 
-// Both players have the same items, so the partner wears what this player does: the model in her hands here is loaded
+// Both players have the same items, so both wear the same suit. One the partner found is put on here: the game does that
+// only where it is picked up (the models of all the suits are in memory from the file select on). Then the partner's
+// actor gets what this player wears.
 void SameSuit(CPU* c) {
     static double next = 0;
     if (Now() < next) return;
     next = Now() + 1;
-    Lua(c, "for a, b in pairs({CoopPartner = 'Samus', CoopPartnerBall = 'morphball'}) do local p, m = Game.GetEntity(a), Game.GetEntity(b)\n"
+    Lua(c, "local n = Game.GetPlayerName()\n"
+           "local suit = (Game.GetItemAmount(n, 'ITEM_GRAVITY_SUIT') or 0) > 0 and 'Gravity' or (Game.GetItemAmount(n, 'ITEM_VARIA_SUIT') or 0) > 0 and 'Varia' or nil\n"
+           "if suit then for _, a in ipairs({'Samus', 'morphball'}) do local e = Game.GetEntity(a) local now = e and e.MODELUPDATER.sModelAlias\n"
+           "if e and (now == 'Default' or (now == 'Varia' and suit == 'Gravity')) then e.MODELUPDATER.sModelAlias = suit end end end\n"
+           "for a, b in pairs({CoopPartner = 'Samus', CoopPartnerBall = 'morphball'}) do local p, m = Game.GetEntity(a), Game.GetEntity(b)\n"
            "if p and m and p.MODELUPDATER.sModelAlias ~= m.MODELUPDATER.sModelAlias then p.MODELUPDATER.sModelAlias = m.MODELUPDATER.sModelAlias end end");
 }
 

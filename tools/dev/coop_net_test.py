@@ -1,6 +1,6 @@
 """Builds coop_net_test.cpp and tries every way two players can meet, all at once. Windows: needs MSYS2's g++ in PATH.
 Usage: python tools/dev/coop_net_test.py <build folder> <sha256 object> [only the cases with this in their name]"""
-import os, subprocess, sys
+import os, subprocess, sys, time
 root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); out = os.path.abspath(sys.argv[1])
 exe = os.path.join(out, 'coop_net_test.exe' if os.name == 'nt' else 'coop_net_test'); m = os.path.join(root, 'native', 'runtime', 'msr')
 subprocess.run(['g++', '-std=c++20', '-O2', '-Wall', '-Wextra', '-Wno-missing-field-initializers', '-I' + m, os.path.join(root, 'tools', 'dev', 'coop_net_test.cpp'), os.path.join(m, 'coop_net.cpp'),
@@ -19,7 +19,11 @@ cases = [c for c in cases if len(sys.argv) < 4 or sys.argv[3] in c[0]]
 servers, pairs = [], []
 try:
     for name, srv, host, join, env in cases:
-        if srv: servers.append(subprocess.Popen([sys.executable, os.path.join(root, 'tools', 'coop-server', 'coop_server.py'), *srv], stdout=subprocess.DEVNULL))
+        if srv:   # (up before the players start: what is measured is the link)
+            began = time.time()
+            servers.append(subprocess.Popen([sys.executable, os.path.join(root, 'tools', 'coop-server', 'coop_server.py'), *srv], stdout=subprocess.PIPE, text=True))
+            if not servers[-1].stdout.readline().startswith('co-op connection server'): sys.exit('the server did not start: ' + name)
+            if time.time() - began > 2: print('(the server took %.1f s to start)' % (time.time() - began))
         e = dict(os.environ, **env)
         pairs.append((name, [subprocess.Popen([exe, role, *a], env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for role, a in (('host', host), ('join', join))]))
     bad = 0

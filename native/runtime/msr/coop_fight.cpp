@@ -39,6 +39,7 @@ constexpr u32 ShotWords = 4;                    // of the structure a shot is ca
 
 bool on = false, trace = false;
 bool repeating = false;   // a shot of the partner's is being called: not one of this player's
+bool sharing = false;     // a partner is in this area: else the hooks do nothing (the spawn points are always noted)
 bool asking = false;      // the game's aim is asked by the port
 
 struct Shot { u32 at_ms = 0, gun = 0; bool ball = false; std::array<u32, ShotWords> words{}; bool aimed = false; std::array<float, 3> way{}; };
@@ -52,7 +53,7 @@ std::map<std::string, Enemy> enemies;   // by their spawn point's name
 u32 Milliseconds() { return static_cast<u32>(static_cast<unsigned long long>(Now() * 1000)); }
 
 void FireHook(CPU* c) {
-    if (repeating || fired.size() > 64) return;
+    if (!sharing || repeating || fired.size() > 64) return;
     const u32 gun = c->r[0], how = c->r[1];
     if (!ValidRange(gun, 0x40) || !ValidRange(how, ShotWords * 4)) return;
     const u32 owner = rd32(gun + GunOwner);
@@ -69,7 +70,7 @@ void FireHook(CPU* c) {
 // The direction of a shot being fired: this player's is noted, the partner's answered
 void AimHook(CPU* c) {
     const u32 aim = c->r[0], out = c->r[2];
-    if (asking || !ValidRange(out, 12)) return;
+    if (!sharing || asking || !ValidRange(out, 12)) return;
     if (repeating) {
         if (!current.aimed) return;
         for (u32 i = 0; i < 3; ++i) Wf(out + i * 4, current.way[i]);
@@ -102,6 +103,7 @@ void SpawnHook(CPU* c) {
 
 // The partner's shots take nothing: their damage came from the partner's game
 void EnemyHit(CPU* c) {
+    if (!sharing) return;
     const u32 hit = c->r[1];
     if (!ValidRange(hit, 0x10)) return;
     const u32 by = rd32(hit + HitBy);
@@ -177,6 +179,7 @@ void FightReset() { enemies.clear(); coming.clear(); fired.clear(); }
 
 void FightTick(CPU* c, const std::string& area, bool together) {
     if (!on) return;
+    sharing = together;
     static std::string last_area;
     if (area != last_area) { last_area = area; FightReset(); }
     for (const Shot& shot : fired) {
