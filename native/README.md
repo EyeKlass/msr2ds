@@ -413,6 +413,17 @@ tests). Tested on Windows with an RTX 5090 at 1x-10x internal resolution (4K = 9
   thread (`kernel.c` `sched_prio`; saved in bit 8 of a state's thread priority): it runs whenever they all wait. Tested
   with Randovania's protocol from a script (handshake, its first query, a 3983-byte request, reconnects, polling
   through two quick loads): answers in ~16 ms, 60 FPS throughout.
+- Online co-op, a prototype (2026-12-17, `coop.cpp`, `coop_net.cpp`; test switches only, off without them): the
+  partner's Samus in this game's level. She is an actor of Samus's own class, made as a spawn point makes one, with
+  everything but her model off (a second Samus with her parts on hung the game in its collision code). Each player sends
+  what it shows once a game frame, at most 60 a second: the area, the position, the facing and the model's 28 bone
+  matrices, ~710 bytes; the other shows it 0.1 s late, between the two states around that moment. The Morph Ball is
+  an actor of its own; in another area, or 5 s after the last datagram, the partner is hidden. `PWR_COOP_HOST=<port>` and
+  `PWR_COOP_JOIN=<port>` link two copies on one computer (127.0.0.1 only: no join codes or encryption yet).
+  `PWR_COOP_ECHO=<frames>` shows Samus's own past beside her instead; `PWR_COOP_CONSOLE=<file>` runs Lua and the game's
+  functions from a file on the game's thread; `PWR_COOP_TRACE=1` logs the partner's moves, `PWR_COOP_TIMES=1` what she
+  costs (0.12 ms a frame at 120 FPS on a Ryzen 9 9950X3D). Not done: shared items, enemies and shots, the partner's
+  own suit (she wears this player's), and a save state made meanwhile keeps the partner's actors.
 - The Mods and Textures tabs follow their folders (2026-11-04, `overlay_host.cpp` ModsScanner): while one of them
   shows, in the launcher or the game, a thread of its own scans the folders again about once a second, so a pack or
   mod copied in with the menu open appears with what it holds (a pack's texture count grows while it is copied), and

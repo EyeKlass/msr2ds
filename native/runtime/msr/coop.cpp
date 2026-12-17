@@ -11,6 +11,12 @@
 // gets the position, the facing and the pose of the partner's Samus. A pose is her model's 28 bones, each a matrix
 // relative to its parent (the model's skeleton, +0xB4), so aiming, melee and every blend come over as they looked.
 //
+// The Morph Ball is another actor of the game's, shown in Samus's place, so the partner has two as well. Each player
+// sends what it shows once a game frame (coop_net.h); the other shows it a tenth of a second late, in between the two
+// states around that moment, so a late or lost datagram does not make the partner jerk. In another area, the partner is
+// hidden.
+//
+// PWR_COOP_HOST=<port>, PWR_COOP_JOIN=<port> (tests only): two copies on this computer.
 // PWR_COOP_ECHO=<frames> (tests only): the partner repeats Samus that many frames later, beside her.
 //
 // PWR_COOP_CONSOLE=<file> (tests only): when the file is there, its lines run on the game's thread, the results go to the
@@ -19,7 +25,9 @@
 //   call <address> <args>    a function of the game: numbers (hex), f1.5 (a float, in s0..), "text" (a C string),
 //                            $text (an interned string's pointer), &text (the address of one)
 //   peek <address> [words]
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -30,6 +38,7 @@
 #include <vector>
 #include "common/common_types.h"
 #include "msr.h"
+#include "coop_net.h"
 #include "cpu.h"
 #include "release.h"
 extern "C" {
@@ -42,10 +51,15 @@ constexpr GameAddr FrameLimiter{0x13FDC4};   // once a frame on the game's threa
 constexpr GameAddr LuaStateAt{0x706390};     // the game's Lua state
 constexpr GameAddr LuaDoString{0x223064};    // (state, text): 0 when it ran
 constexpr GameAddr LuaGetField{0x15C150}, LuaToLString{0x1C3E88}, LuaSetTop{0x142254};
-constexpr GameAddr MakeName{0x1B2D94};       // (&out, text): the interned string
+constexpr GameAddr MakeName{0x1B2D94};       // (&out, text): the interned string, one more reference to it
+constexpr GameAddr DropName{0x1B3180};       // (&name): the reference given back
 
 constexpr GameAddr GamePointer{0x76F314};    // the game object
-constexpr u32 SamusHandle = 0xF0, GameLayer = 0x318;   // in it: the handle (object at +8) to Samus; the level's layer
+constexpr u32 SamusHandle = 0xF0, BallHandle = 0xF4, PlayerHandle = 0xFC;   // in it, handles (object at +8): Samus, her
+                                                                           // Morph Ball, the one of them in play
+constexpr u32 GameLayer = 0x318, LayerName = 0x0C;   // the level's layer; its name is the area's
+constexpr GameAddr FindActor{0x1C5E0C}, FindFlags{0x705100};   // (game, &name, &flags): the actor, 0 if none
+constexpr GameAddr ActorEnable{0x1B9B64};    // (actor, shown)
 constexpr GameAddr SpawnerAt{0x76F260}, SpawnActor{0x1C8540};   // (spawner, name, &class, &flags): the actor
 constexpr GameAddr SpawnFlags{0x706AF4};     // the flags a spawn point gives
 constexpr GameAddr LayerAdd{0x1D7F6C};       // (layer, actor)
@@ -136,8 +150,9 @@ std::string Lua(CPU* c, const std::string& code) {
 }
 
 // ---- Samus as she is shown ----
-constexpr u32 MaxBones = 40;   // (her suits have 28)
+constexpr u32 MaxBones = CoopMaxBones;   // (her suits have 28)
 struct Pose {
+    bool ball = false;
     std::array<float, 3> position{};
     float yaw = 0;
     u32 bones = 0;
@@ -147,10 +162,26 @@ struct Pose {
 float Rf(u32 a) { const u32 w = rd32(a); float f; std::memcpy(&f, &w, 4); return f; }
 void Wf(u32 a, float f) { u32 w; std::memcpy(&w, &f, 4); wr32(a, w); }
 
-u32 SamusActor() {
+u32 Held(u32 offset) {   // the actor behind one of the game object's handles
     const u32 game = Valid(GamePointer) ? rd32(GamePointer) : 0;
-    const u32 handle = Valid(game + SamusHandle) ? rd32(game + SamusHandle) : 0;
+    const u32 handle = Valid(game + offset) ? rd32(game + offset) : 0;
     return Valid(handle + 8) ? rd32(handle + 8) : 0;
+}
+u32 LevelLayer() {
+    const u32 game = Valid(GamePointer) ? rd32(GamePointer) : 0;
+    const u32 layer = Valid(game + GameLayer) ? rd32(game + GameLayer) : 0;
+    return Valid(layer + LayerName) ? layer : 0;
+}
+// The area's name (s010_area1), empty without one
+std::string AreaName(u32 layer) {
+    const u32 name = layer ? rd32(layer + LayerName) : 0;
+    const u32 text = Valid(name) ? rd32(name) : 0;
+    return Valid(text) ? Text(text, 64) : "";
+}
+u32 Hash(const std::string& text) {
+    u32 h = 2166136261u;
+    for (const char c : text) h = (h ^ static_cast<u8>(c)) * 16777619u;
+    return h;
 }
 
 // The bone matrices of an actor's model; 0 without one
@@ -178,40 +209,56 @@ bool ReadPose(u32 actor, Pose& pose) {
     return std::isfinite(pose.position[0]) && std::isfinite(pose.position[1]) && std::isfinite(pose.yaw);
 }
 
-// ---- the partner's actor ----
-constexpr const char* PartnerName = "CoopPartner";
-u32 partner = 0, partner_layer = 0;
+// ---- the partner's actors ----
+struct Puppet {
+    const char* name;
+    const char* kind;
+    u32 actor = 0;
+    int shown = -1;
+};
+Puppet puppets[2] = {{"CoopPartner", "samus"}, {"CoopPartnerBall", "morphball"}};
 
-bool PartnerThere(CPU* c) {
-    // (a level loaded or a save state: the actor went with the old one; its name is asked for, not its address trusted)
-    if (!partner) return false;
-    return Lua(c, std::string("return Game.GetEntity('") + PartnerName + "') ~= nil") == "true";
+// The actor, found by its name each frame: a level loaded, or a save state, may have taken it away or put it elsewhere
+bool Find(CPU* c, Puppet& p) {
+    u32 slot = 0;
+    Name(c, p.name, &slot);
+    const u32 actor = CallGame(c, FindActor, {{rd32(GamePointer), slot, FindFlags}, {}});
+    CallGame(c, DropName, {{slot}, {}});
+    if (actor != p.actor) p.shown = -1;
+    p.actor = Valid(actor) ? actor : 0;
+    return p.actor != 0;
 }
 
-bool MakePartner(CPU* c, u32 samus) {
-    const u32 layer = Valid(samus + EntityLayer) ? rd32(samus + EntityLayer) : 0;
+bool Make(CPU* c, Puppet& p, u32 layer) {
     const u32 spawner = rd32(SpawnerAt);
-    if (!Valid(layer) || !Valid(spawner)) return false;
+    if (!Valid(spawner)) return false;
     u32 kind = 0;
-    Name(c, "samus", &kind);
-    partner = CallGame(c, SpawnActor, {{spawner, Name(c, PartnerName), kind, SpawnFlags}, {}});
-    if (!Valid(partner)) { partner = 0; return false; }
+    Name(c, p.kind, &kind);
+    const u32 actor = CallGame(c, SpawnActor, {{spawner, Name(c, p.name), kind, SpawnFlags}, {}});
+    if (!Valid(actor)) return false;
     Lua(c, std::string("for _, n in ipairs({'INPUT','MOVEMENT','COLLISION','GRAB','FIRE','GUN','AIM','ABILITY','SPECIALENERGY',"
                        "'PHASEDISPLACEMENT','DAMAGE','LIFE','ADNSCANNERUSER','BABYHATCHLINGCREATION','SCRIPT','INVENTORY',"
-                       "'ANIMATION'}) do if Game.HasEntityComponent('") + PartnerName +
-               "', n) then Game.DisableEntityComponent('" + PartnerName + "', n) end end");
-    CallGame(c, LayerAdd, {{layer, partner}, {}});
-    partner_layer = layer;
-    std::fprintf(stderr, "coop: the partner's actor is %08x\n", static_cast<unsigned>(partner));
+                       "'ANIMATION'}) do if Game.HasEntityComponent('") + p.name +
+               "', n) then Game.DisableEntityComponent('" + p.name + "', n) end end");
+    CallGame(c, LayerAdd, {{layer, actor}, {}});
+    p.actor = actor;
+    p.shown = -1;
+    std::fprintf(stderr, "coop: the partner's %s is actor %08x\n", p.kind, static_cast<unsigned>(actor));
     return true;
 }
 
-void ShowPose(CPU* c, const Pose& pose) {
-    CallGame(c, SetPosition, {{partner, Put(pose.position.data(), 12), 0}, {}});
+void Show(CPU* c, Puppet& p, bool shown) {
+    if (!p.actor || p.shown == shown) return;
+    CallGame(c, ActorEnable, {{p.actor, shown}, {}});
+    p.shown = shown;
+}
+
+void SetPose(CPU* c, u32 actor, const Pose& pose) {
+    CallGame(c, SetPosition, {{actor, Put(pose.position.data(), 12), 0}, {}});
     const float angles[3] = {0, pose.yaw, 0};
-    CallGame(c, SetAngles, {{partner, Put(angles, 12)}, {}});
+    CallGame(c, SetAngles, {{actor, Put(angles, 12)}, {}});
     u32 count = 0, skeleton = 0;
-    const u32 bones = Bones(partner, &count, &skeleton);
+    const u32 bones = Bones(actor, &count, &skeleton);
     if (!bones || count != pose.bones) return;
     for (u32 i = 0; i < count; ++i)
         for (u32 k = 0; k < 12; ++k) Wf(bones + i * BoneStride + k * 4, pose.bone[i][k]);
@@ -224,23 +271,181 @@ void ShowPose(CPU* c, const Pose& pose) {
     CallGame(c, SkeletonUpdate, {{skeleton, 1}, {0.f}});
 }
 
+// The partner as `pose` has it, or not at all
+void ShowPartner(CPU* c, u32 layer, const Pose* pose) {
+    for (Puppet& p : puppets) {
+        const bool wanted = pose && pose->ball == (&p == &puppets[1]);
+        if (!Find(c, p) && (!wanted || !Make(c, p, layer))) continue;
+        Show(c, p, wanted);
+        if (wanted) SetPose(c, p.actor, *pose);
+    }
+}
+
+// This player as shown now; false outside play
+bool ReadPlayer(Pose& pose) {
+    const u32 player = Held(PlayerHandle);
+    if (!player) return false;
+    pose.ball = player == Held(BallHandle);
+    return (pose.ball || player == Held(SamusHandle)) && ReadPose(player, pose);
+}
+
+// ---- over the link ----
+double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+constexpr double Late = 0.1;         // the partner is shown so many seconds late
+constexpr float Jump = 400.f;        // a move this far between two states is a door or a teleport: not smoothed
+struct State { double at; u32 number, area; bool in_play; Pose pose; };
+std::deque<State> states;            // the partner's, oldest first, by its clock
+double clock_offset = 0;             // this computer's clock less the partner's, at the quickest datagram lately
+bool clock_known = false;
+u32 sent = 0;
+
+s16 Pack(float value, float unit) {
+    const float v = std::round(value * unit);
+    return static_cast<s16>(std::clamp(v, -32767.f, 32767.f));
+}
+
+constexpr double SendEvery = 1 / 61.;   // at most 60 a second, whatever the frame rate
+
+void Send(u32 area, const Pose* pose) {
+    static double next = 0;
+    const double now = Now();
+    if (now < next) return;
+    next = std::max(next + SendEvery, now - SendEvery);
+    std::array<u8, CoopMaxDatagram> data{};
+    CoopPlayer player{};
+    std::memcpy(player.header.magic, CoopMagic, 4);
+    player.header.version = CoopVersion;
+    player.header.kind = CoopState;
+    player.header.number = ++sent;
+    player.header.time_ms = static_cast<u32>(static_cast<unsigned long long>(Now() * 1000.0));
+    int size = sizeof player;
+    if (pose) {
+        player.area = area;
+        player.flags = CoopInPlay | (pose->ball ? CoopBall : 0);
+        player.bones = static_cast<u8>(pose->bones);
+        for (int i = 0; i < 3; ++i) player.position[i] = pose->position[i];
+        player.yaw = pose->yaw;
+        for (u32 i = 0; i < pose->bones; ++i)
+            for (u32 k = 0; k < 12; ++k, size += 2) {
+                const s16 v = Pack(pose->bone[i][k], k % 4 == 3 ? CoopOffsetUnit : CoopTurnUnit);
+                std::memcpy(data.data() + size, &v, 2);
+            }
+    }
+    player.header.size = static_cast<u16>(size);
+    std::memcpy(data.data(), &player, sizeof player);
+    coop_net_send(data.data(), size);
+}
+
+// A datagram is checked before any of it is used: it comes from another computer
+bool Parse(const u8* data, int size, State& state) {
+    CoopPlayer player;
+    if (size < static_cast<int>(sizeof player)) return false;
+    std::memcpy(&player, data, sizeof player);
+    if (player.header.kind != CoopState || player.header.size != size) return false;
+    state.number = player.header.number;
+    state.at = player.header.time_ms / 1000.0;
+    state.in_play = (player.flags & CoopInPlay) != 0;
+    state.area = player.area;
+    if (!state.in_play) return true;
+    if (player.bones > MaxBones || size != static_cast<int>(sizeof player) + player.bones * 12 * 2) return false;
+    Pose& pose = state.pose;
+    pose.ball = (player.flags & CoopBall) != 0;
+    pose.bones = player.bones;
+    for (int i = 0; i < 3; ++i) {
+        pose.position[i] = player.position[i];
+        if (!(std::fabs(pose.position[i]) < 1e6f)) return false;
+    }
+    pose.yaw = player.yaw;
+    if (!(std::fabs(pose.yaw) < 100.f)) return false;
+    int at = sizeof player;
+    for (u32 i = 0; i < pose.bones; ++i)
+        for (u32 k = 0; k < 12; ++k, at += 2) {
+            s16 v;
+            std::memcpy(&v, data + at, 2);
+            pose.bone[i][k] = v / (k % 4 == 3 ? CoopOffsetUnit : CoopTurnUnit);
+        }
+    return true;
+}
+
+void Receive() {
+    std::array<u8, 2048> data;
+    while (const int size = coop_net_receive(data.data(), static_cast<int>(data.size()))) {
+        State state{};
+        if (!Parse(data.data(), size, state)) continue;
+        if (!states.empty() && static_cast<s32>(state.number - states.back().number) <= 0) {
+            // late or twice; far behind: the partner's game was started again
+            if (static_cast<s32>(states.back().number - state.number) < 1000) continue;
+            states.clear();
+            clock_known = false;
+        }
+        const double offset = Now() - state.at;
+        // the quickest datagram says how far the clocks are apart; followed slowly the other way, as clocks drift
+        if (!clock_known || offset < clock_offset || offset - clock_offset > 2) clock_offset = offset;
+        else clock_offset += (offset - clock_offset) * .002;
+        clock_known = true;
+        states.push_back(state);
+        while (states.size() > 120) states.pop_front();
+    }
+}
+
+Pose Between(const Pose& a, const Pose& b, float t) {
+    const float dx = b.position[0] - a.position[0], dy = b.position[1] - a.position[1];
+    if (a.ball != b.ball || a.bones != b.bones || dx * dx + dy * dy > Jump * Jump) return t < 1 ? a : b;
+    Pose pose = b;
+    for (int i = 0; i < 3; ++i) pose.position[i] = a.position[i] + (b.position[i] - a.position[i]) * t;
+    pose.yaw = a.yaw + std::remainder(b.yaw - a.yaw, 2 * 3.14159265f) * t;
+    for (u32 i = 0; i < pose.bones; ++i)
+        for (u32 k = 0; k < 12; ++k) pose.bone[i][k] = a.bone[i][k] + (b.bone[i][k] - a.bone[i][k]) * t;
+    return pose;
+}
+
+// The partner at this moment less Late; false when it is not in this area
+bool PartnerNow(u32 area, Pose& pose) {
+    if (!coop_net_linked()) states.clear();
+    if (states.empty()) return false;
+    const double at = Now() - clock_offset - Late;
+    while (states.size() > 1 && states[1].at <= at) states.pop_front();
+    const State& a = states.front();
+    if (!a.in_play || a.area != area) return false;
+    pose = a.pose;
+    if (states.size() > 1 && states[1].in_play && states[1].area == area && states[1].at > a.at && at > a.at)
+        pose = Between(a.pose, states[1].pose, static_cast<float>((at - a.at) / (states[1].at - a.at)));
+    return true;
+}
+
+bool linking = false;
 int echo = 0;
 std::deque<Pose> echoes;
 
 void PartnerTick(CPU* c) {
-    const u32 samus = SamusActor();
-    const u32 layer = Valid(samus + EntityLayer) ? rd32(samus + EntityLayer) : 0;
-    if (!layer) { echoes.clear(); return; }   // no level
-    Pose pose;
-    if (ReadPose(samus, pose)) echoes.push_back(pose);
+    const u32 layer = LevelLayer();
+    const std::string area = AreaName(layer);
+    Pose mine, theirs;
+    const bool playing = !area.empty() && ReadPlayer(mine);
+    if (linking) {
+        static std::string told;
+        if (area != told) std::fprintf(stderr, "coop: this player is in %s\n", area.empty() ? "no level" : area.c_str());
+        told = area;
+        Receive();
+        Send(Hash(area), playing ? &mine : nullptr);
+        if (!layer || !playing) return;
+        const bool here = PartnerNow(Hash(area), theirs);
+        ShowPartner(c, layer, here ? &theirs : nullptr);
+        static const bool trace = std::getenv("PWR_COOP_TRACE") != nullptr;   // (tests: how smoothly the partner moves)
+        if (trace && here)
+            std::fprintf(stderr, "coop: at %.2f ms partner %.3f %.3f%s, %d states held, me %.3f\n", Now() * 1000,
+                         theirs.position[0], theirs.position[1], theirs.ball ? " ball" : "", static_cast<int>(states.size()),
+                         mine.position[0]);
+        return;
+    }
+    if (!playing) { echoes.clear(); return; }
+    echoes.push_back(mine);
     if (static_cast<int>(echoes.size()) <= echo) return;
     while (static_cast<int>(echoes.size()) > echo + 1) echoes.pop_front();
-    if (layer != partner_layer || !PartnerThere(c)) {
-        if (!MakePartner(c, samus)) return;
-    }
-    Pose shown = echoes.front();
-    shown.position[0] += 250;
-    ShowPose(c, shown);
+    theirs = echoes.front();
+    theirs.position[0] += 250;
+    ShowPartner(c, layer, &theirs);
 }
 
 // ---- the test console ----
@@ -322,7 +527,18 @@ void ConsoleTick(CPU* c) {
 void Frame(CPU* c) {
     static unsigned frames = 0;
     if (console && ++frames % 10 == 0) ConsoleTick(c);
-    if (echo > 0) PartnerTick(c);
+    if (!linking && echo <= 0) return;
+    static const bool timed = std::getenv("PWR_COOP_TIMES") != nullptr;   // (tests: what the partner costs the game's thread)
+    const double from = Now();
+    PartnerTick(c);
+    if (!timed) return;
+    static double total = 0, longest = 0, told = 0;
+    static int count = 0;
+    const double took = Now() - from;
+    total += took; longest = std::max(longest, took); ++count;
+    if (from - told < 2) return;
+    std::fprintf(stderr, "coop: the partner takes %.3f ms a frame, longest %.3f\n", total / count * 1000, longest * 1000);
+    told = from; total = longest = 0; count = 0;
 }
 
 }   // namespace
@@ -330,6 +546,22 @@ void Frame(CPU* c) {
 extern "C" void msr_coop_install(void) {
     console = std::getenv("PWR_COOP_CONSOLE");
     if (const char* frames = std::getenv("PWR_COOP_ECHO")) echo = std::atoi(frames);
-    if (!console && echo <= 0) return;
+    const char* host = std::getenv("PWR_COOP_HOST");
+    const char* join = std::getenv("PWR_COOP_JOIN");
+    if (host || join) linking = coop_net_open(host != nullptr, std::atoi(host ? host : join));
+    if (!console && echo <= 0 && !linking) return;
+    // every function and global it uses has a place in this release (release.h), and the spawner and the skeleton's update
+    // begin as they should (a game mod's code may differ)
+    for (const GameAddr& at : {FrameLimiter, LuaStateAt, LuaDoString, LuaGetField, LuaToLString, LuaSetTop, MakeName, DropName,
+                               GamePointer, FindActor, FindFlags, ActorEnable, SpawnerAt, SpawnActor, SpawnFlags, LayerAdd,
+                               SetPosition, SetAngles, ModelVtable, SkeletonUpdate}) {
+        if (u32{at}) continue;
+        std::fprintf(stderr, "coop: not this game's code, left out\n");
+        return;
+    }
+    if (rd32(SpawnActor) != 0xE92D40F8u || rd32(SkeletonUpdate) != 0xE3A02000u) {
+        std::fprintf(stderr, "coop: not this game's code, left out\n");
+        return;
+    }
     if (!rt_add_call_hook(FrameLimiter, Frame)) std::fprintf(stderr, "coop: no hook left\n");
 }
