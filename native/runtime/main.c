@@ -1327,6 +1327,7 @@ int main(int argc, char **argv) {
     { extern void pica_vk_saves_wait(void); pica_vk_saves_wait(); }   /* a shader cache save under way lands first */
     if (vk_diag_lost_where()) gpu_lost_end(how, 1);   /* (no shutdown: the driver may never let go of it) */
     video_shutdown();
+    msr_coop_stop();      /* the co-op partner told */
     msr_discord_stop();   /* the Discord presence cleared */
     msr_report_stop();    /* a bug report under way stopped (msr/launcher.cpp) */
     recomp_saves_finish();   /* save sync: a save not sent yet goes to the server (a few seconds at most, the window closed) */

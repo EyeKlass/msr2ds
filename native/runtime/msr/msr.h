@@ -26,6 +26,7 @@ int msr_original_3ds_start(void);
 int msr_settings_aspect_4_3(void);            /* 4:3 mode as played (not in 3DS mode): the window opens 4:3 */
 void msr_state_quick_save(void);             /* state.c: the settings' Quick save and Quick load (main thread) */
 void msr_state_quick_load(void);
+void msr_state_note(const char *text);        /* state.c: a message of another part, shown and logged as those */
 const char *msr_state_message(void);          /* state.c: "Saved", "Loaded"... once, for the screen */
 int msr_fxaa(void);                           /* FXAA on the game's picture (#51) */
 int msr_smooth_packs(void);                   /* texture packs' textures filtered smoothly (#51) */
@@ -100,6 +101,8 @@ void msr_apply_patches(void);
 void msr_patches_module_loaded(void);
 void msr_draw_lists_install(void);   /* the level's pieces past the 3DS's budget of 300, for the wider view (draw_lists.cpp) */
 void msr_coop_install(void);         /* online co-op: the frame hook (coop.cpp) */
+void msr_coop_reset(void);           /* ...a save state was loaded */
+void msr_coop_stop(void);            /* ...the game ends: the partner is told */
 
 /* ---- the single 16:9 screen (compositor.cpp; the emulator-based build's DrawMsrScreens) ---- */
 /* One quad over the view, in window (drawable) pixels: a region of the bottom screen (style[3] = mode 0 plain,

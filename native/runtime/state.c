@@ -148,6 +148,10 @@ static void say(const char *m) {
     pthread_mutex_lock(&msg_lock); snprintf(msg_text, sizeof msg_text, "%s", m); msg_new = 1; pthread_mutex_unlock(&msg_lock);
     fprintf(stderr, "state: %s\n", m);
 }
+void msr_state_note(const char *m) {
+    pthread_mutex_lock(&msg_lock); snprintf(msg_text, sizeof msg_text, "%s", m); msg_new = 1; pthread_mutex_unlock(&msg_lock);
+    fprintf(stderr, "%s\n", m);
+}
 const char *msr_state_message(void) {   /* the newest message once, or NULL */
     static char out[160];
     pthread_mutex_lock(&msg_lock);
@@ -275,6 +279,7 @@ void msr_state_quick_load(void) {
     dsp_state_load(&dsp);
     fs_state_load(&fs);
     msr_cheats_reset();
+    msr_coop_reset();
     dsp_pause(0);
     gsp_release();
     k_state_resume();
