@@ -266,4 +266,5 @@ extern "C" void msr_patches_module_loaded(void) {
     WatchCredits();
     msr_draw_lists_install();
     msr_damage_hooks_install();
+    msr_coop_install();
 }

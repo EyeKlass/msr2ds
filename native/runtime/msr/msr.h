@@ -99,6 +99,7 @@ void msr_apply_patches(void);
    built theirs) run on the interpreter. */
 void msr_patches_module_loaded(void);
 void msr_draw_lists_install(void);   /* the level's pieces past the 3DS's budget of 300, for the wider view (draw_lists.cpp) */
+void msr_coop_install(void);         /* online co-op: the frame hook (coop.cpp) */
 
 /* ---- the single 16:9 screen (compositor.cpp; the emulator-based build's DrawMsrScreens) ---- */
 /* One quad over the view, in window (drawable) pixels: a region of the bottom screen (style[3] = mode 0 plain,
