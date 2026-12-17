@@ -16,6 +16,8 @@ set(MSR_DISCORD_INVITE "https://discord.gg/u5SzfU66ZJ" CACHE STRING "The project
 # player signs in to (GitHub's device sign-in; it opens issues on MSR_UPDATE_REPO and makes the log's gist). Empty: the
 # REPORT tab opens the repository's bug report form instead.
 set(MSR_REPORT_CLIENT_ID "Iv23li7RlomfomIysbBr" CACHE STRING "GitHub App client ID for the launcher's bug reports (empty: the web form)")
+# The connection server the CO-OP tab starts with (runtime/msr/coop_menu.cpp; tools/coop-server), "name" or "name:port"
+set(MSR_COOP_SERVER "" CACHE STRING "Connection server for online co-op (empty: players enter one, or play by address)")
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 20)
 if(NOT CMAKE_BUILD_TYPE)
@@ -270,7 +272,7 @@ target_include_directories(msr-native PRIVATE runtime/msr/compat runtime ${SHO} 
 target_include_directories(msr-native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../externals/audio-decoders)
 set_source_files_properties(runtime/msr/music_decoders.c PROPERTIES COMPILE_OPTIONS "-w")
 target_compile_definitions(msr-native PRIVATE _FILE_OFFSET_BITS=64 MSR_AOT_RUNTIME_SHA256="${MSR_AOT_RUNTIME_SHA256}" MSR_NATIVE
-                           MSR_NATIVE_VERSION="${MSR_NATIVE_VERSION}" MSR_UPDATE_REPO="${MSR_UPDATE_REPO}")
+                           MSR_NATIVE_VERSION="${MSR_NATIVE_VERSION}" MSR_COOP_SERVER="${MSR_COOP_SERVER}" MSR_UPDATE_REPO="${MSR_UPDATE_REPO}")
 # Only the two files that use them, so changing an ID rebuilds those two and not the whole game
 set_source_files_properties(runtime/msr/launcher.cpp runtime/msr/discord.cpp PROPERTIES COMPILE_DEFINITIONS
                             "MSR_DISCORD_APP_ID=\"${MSR_DISCORD_APP_ID}\";MSR_DISCORD_INVITE=\"${MSR_DISCORD_INVITE}\";MSR_REPORT_CLIENT_ID=\"${MSR_REPORT_CLIENT_ID}\"")

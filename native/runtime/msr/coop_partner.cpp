@@ -79,6 +79,9 @@ bool Find(CPU* c, Puppet& p) {
 bool Make(CPU* c, Puppet& p, u32 layer) {
     const u32 spawner = rd32(SpawnerAt);
     if (!Valid(spawner)) return false;
+    // Not while another level is on its way: a Samus made after it was asked for, before it is there, hangs the game as
+    // the hatchling's maker does (2026-12-17: a partner whose first pose came in that moment, on a slow link)
+    if (Lua(c, "return tostring((Game.IsLoadingScenario()) or (Game.IsLoadingScenarioPending()))") != "false") return false;
     u32 kind = 0;
     Name(c, p.kind, &kind);
     const u32 actor = CallGame(c, SpawnActor, {{spawner, Name(c, p.name), kind, SpawnFlags}, {}});
