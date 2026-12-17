@@ -5,7 +5,8 @@
 // coop_game.cpp (the way into the game), coop_partner.cpp (the partner's Samus), coop_progress.cpp (items, Metroids,
 // events), coop_fight.cpp (shots, the enemies' life), coop_net.cpp (the link).
 //
-// PWR_COOP_HOST=<port>, PWR_COOP_JOIN=<port> (tests only): two copies on this computer.
+// PWR_COOP_HOST=<port>, PWR_COOP_JOIN=<port> (tests only): two copies on this computer. PWR_COOP_SERVER=<address>: through a
+// connection server there (tools/coop-server); PWR_COOP_RELAY=1: never directly.
 // PWR_COOP_TIMES=1 (tests only): what the co-op costs the game's thread.
 // PWR_COOP_CONSOLE=<file> (tests only): when the file is there, its lines run on the game's thread, the results go to the
 // log and to <file>.out, and the file is removed:
@@ -117,6 +118,8 @@ void Tick(CPU* c) {
         static std::string told;
         if (area != told) std::fprintf(stderr, "coop: this player is in %s\n", area.empty() ? "no level" : area.c_str());
         told = area;
+        static bool there = false;
+        if (const bool now = coop_net_linked(); now != there) { there = now; msr_settings_coop(now); }
         const bool ready = ProgressTick(c, area, layer && Held(PlayerHandle));
         std::string message;
         while (ready && !k_abandoned() && coop_net_hear(message)) {
@@ -157,9 +160,19 @@ extern "C" void msr_coop_install(void) {
     if (!console && echo <= 0 && !host && !join) return;
     if (!GameFits()) { std::fprintf(stderr, "coop: not this game's code, left out\n"); return; }
     if (!rt_add_call_hook(FrameLimiter, Frame)) { std::fprintf(stderr, "coop: no hook left\n"); return; }
-    if (host || join) linking = coop_net_open(host != nullptr, std::atoi(host ? host : join));
+    if (host || join) {   // (the tests' pair; the code only has to be the same for both)
+        CoopLink link;
+        link.host = host != nullptr;
+        link.code = "TEST-TEST-TEST";
+        link.local = true;
+        if (const char* server = std::getenv("PWR_COOP_SERVER")) link.server = server;
+        link.port = host ? std::atoi(host) : 0;
+        if (join && link.server.empty()) link.address = std::string("127.0.0.1:") + join;
+        linking = coop_net_open(link);
+    }
     PartnerStart(echo);
     if (linking) { ProgressStart(host != nullptr); FightStart(); }
 }
 extern "C" void msr_coop_reset(void) { ProgressReset(); FightReset(); }   // a save state was loaded (state.c)
+extern "C" int msr_coop_linked(void) { return linking && coop_net_linked(); }
 extern "C" void msr_coop_stop(void) { coop_net_close(); }   // the game ends

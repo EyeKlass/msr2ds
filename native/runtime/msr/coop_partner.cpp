@@ -118,6 +118,15 @@ void SetPose(CPU* c, u32 actor, const Pose& pose) {
     CallGame(c, SkeletonUpdate, {{skeleton, 1}, {0.f}});
 }
 
+// Both players have the same items, so the partner wears what this player does: the model in her hands here is loaded
+void SameSuit(CPU* c) {
+    static double next = 0;
+    if (Now() < next) return;
+    next = Now() + 1;
+    Lua(c, "for a, b in pairs({CoopPartner = 'Samus', CoopPartnerBall = 'morphball'}) do local p, m = Game.GetEntity(a), Game.GetEntity(b)\n"
+           "if p and m and p.MODELUPDATER.sModelAlias ~= m.MODELUPDATER.sModelAlias then p.MODELUPDATER.sModelAlias = m.MODELUPDATER.sModelAlias end end");
+}
+
 // The partner as `pose` has it, or not at all
 void ShowPartner(CPU* c, u32 layer, const Pose* pose) {
     for (Puppet& p : puppets) {
@@ -126,6 +135,7 @@ void ShowPartner(CPU* c, u32 layer, const Pose* pose) {
         Show(c, p, wanted);
         if (wanted) SetPose(c, p.actor, *pose);
     }
+    if (pose) SameSuit(c);
 }
 
 // This player as shown now; false outside play

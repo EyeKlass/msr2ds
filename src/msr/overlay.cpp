@@ -542,7 +542,14 @@ PlayerSettings PlayerSettings::AsPlayed() const {
     if (s.aspect_4_3) {   // 4:3 mode: the 3DS's width (the player's widescreen settings kept for when it is off)
         s.widescreen = s.ultrawide = s.fill_16_10 = false;
     }
-    if (!Presentation::original.load(std::memory_order_relaxed)) return s;
+    if (!Presentation::original.load(std::memory_order_relaxed)) {
+        if (Presentation::coop.load(std::memory_order_relaxed)) {
+            s.widescreen = true;
+            s.ultrawide = s.fill_16_10 = s.aspect_4_3 = false;
+            s.camera_zoom = 1.f;
+        }
+        return s;
+    }
     // 3DS mode: the 3DS's 5:3 view at the game's own camera (the screens are video.c's, set by main.c at the start). The
     // two-screen layouts neither squeeze nor zoom the world's draws (msr_single), so a wider view or a zoom would only
     // widen the camera there. The video and texture settings stay the player's.

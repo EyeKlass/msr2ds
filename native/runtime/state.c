@@ -203,7 +203,15 @@ static void *save_job(void *p) {
 static void save_wait(void) { if (save_running) { pthread_join(save_thread, NULL); save_running = 0; } }
 
 /* the settings overlay's Quick save, on the main thread between frames */
+/* Co-op: a state would take one player to another moment than the world both share (the tests' states load at the start) */
+static int not_in_coop(void) {
+    if (!msr_coop_linked() || getenv("PWR_QUICK_LOAD_AT")) return 0;
+    say("No save states while a co-op partner is there");
+    return 1;
+}
+
 void msr_state_quick_save(void) {
+    if (not_in_coop()) return;
     save_wait();
     if (k_freeze(1000)) { say("Not saved: the game is busy, try again"); return; }
     if (gsp_quiesce(1000)) { gsp_release(); k_thaw(); say("Not saved: the GPU is busy, try again"); return; }
@@ -230,6 +238,7 @@ void msr_state_quick_save(void) {
 
 /* the settings overlay's Quick load */
 void msr_state_quick_load(void) {
+    if (not_in_coop()) return;
     save_wait();   /* a save still being written goes first */
     char path[1100]; quick_path(path, sizeof path);
     FILE *f = fopen(path, "rb");

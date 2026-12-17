@@ -102,6 +102,8 @@ void msr_patches_module_loaded(void);
 void msr_draw_lists_install(void);   /* the level's pieces past the 3DS's budget of 300, for the wider view (draw_lists.cpp) */
 void msr_coop_install(void);         /* online co-op: the frame hook (coop.cpp) */
 void msr_coop_reset(void);           /* ...a save state was loaded */
+void msr_settings_coop(int on);       /* ...a partner is there: the view is 16:9 at the game's camera (settings.cpp) */
+int  msr_coop_linked(void);          /* ...a partner is there: no save states (state.c) */
 void msr_coop_stop(void);            /* ...the game ends: the partner is told */
 
 /* ---- the single 16:9 screen (compositor.cpp; the emulator-based build's DrawMsrScreens) ---- */
