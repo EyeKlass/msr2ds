@@ -120,7 +120,7 @@ bool ValidRange(u32 at, u32 size) { return Valid(at) && (size == 0 || Valid(at +
 
 bool GameFits() {
     for (const GameAddr& at : {FrameLimiter, LuaStateAt, LuaDoString, LuaGetField, LuaToLString, LuaSetTop, MakeName, DropName,
-                               GamePointer, FindActor, FindFlags, ActorEnable, SpawnerAt, SpawnActor, SpawnFlags, LayerAdd,
+                               GamePointer, ActorPart, PartEnable, FindActor, FindFlags, ActorEnable, SpawnerAt, SpawnActor, SpawnFlags, LayerAdd,
                                SetPosition, SetAngles, ModelVtable, SkeletonUpdate, StoreSection, StoreInsert, StoreSeek, StoreWrite})
         if (!u32{at}) return false;
     // (the first words of two of them: a game mod's code may differ)

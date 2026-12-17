@@ -13,15 +13,17 @@
 //   lua <code>               its value, or the error
 //   call <address> <args>    a function of the game: numbers (hex), f1.5 (a float, in s0..), "text" (a C string),
 //                            $text (an interned string's pointer), &text (the address of one), *address (a word there)
-//   peek <address> [words]
+//   peek <address> [words], poke <address> <word>
 //   store [which]            the game's store of lasting progress (coop_progress.cpp), or the checkpoint's 1, the save's 2
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <sstream>
 #include "msr.h"
 #include "coop_game.h"
 #include "coop_net.h"
+#include "coop_menu.h"
 
 using namespace coop;
 
@@ -44,6 +46,12 @@ std::string RunLine(CPU* c, const std::string& line) {
         int which = 0;
         in >> which;
         return StoreText(which);
+    }
+    if (verb == "poke") {
+        std::string at_text, word;
+        in >> at_text >> word;
+        wr32(static_cast<u32>(std::strtoul(at_text.c_str(), nullptr, 16)), static_cast<u32>(std::strtoul(word.c_str(), nullptr, 16)));
+        return "written";
     }
     if (verb == "peek") {
         std::string at_text;
@@ -108,13 +116,42 @@ void ConsoleTick(CPU* c) {
     }
 }
 
-bool linking = false;
+bool linking = false, available = false;
 int echo = 0;
+// What the menu asked for, done on the game's thread
+std::mutex asked_lock;
+enum class Ask { Nothing, Open, Stop } asked = Ask::Nothing;
+CoopLink asked_link;
+
+void Open(const CoopLink& link) {
+    linking = coop_net_open(link);
+    ProgressStart(link.host);
+    FightReset();
+}
+
+void Answer() {
+    Ask ask;
+    CoopLink link;
+    {
+        const std::lock_guard<std::mutex> guard(asked_lock);
+        ask = asked;
+        link = asked_link;
+        asked = Ask::Nothing;
+    }
+    if (ask == Ask::Open) Open(link);
+    if (ask == Ask::Stop) coop_net_close();   // (linking stays: the partner's actors are put away)
+}
 
 void Tick(CPU* c) {
     const u32 layer = LevelLayer();
     const std::string area = AreaName(layer);
     if (linking) {
+        std::string service;
+        while (coop_net_hear(service, true)) {   // a partner joining from their launcher asks for the save
+            if (service.empty() || static_cast<u8>(service[0]) != SaveRequest) continue;
+            coop_net_say(coop_pack_save());
+            std::fprintf(stderr, "coop: the save goes to the partner\n");
+        }
         static std::string told;
         if (area != told) std::fprintf(stderr, "coop: this player is in %s\n", area.empty() ? "no level" : area.c_str());
         told = area;
@@ -136,6 +173,7 @@ void Tick(CPU* c) {
 
 void Frame(CPU* c) {
     if (console) ConsoleTick(c);
+    Answer();
     if ((!linking && echo <= 0) || k_abandoned()) return;
     static const bool timed = std::getenv("PWR_COOP_TIMES") != nullptr;
     const double from = Now();
@@ -157,8 +195,7 @@ extern "C" void msr_coop_install(void) {
     if (const char* frames = std::getenv("PWR_COOP_ECHO")) echo = std::atoi(frames);
     const char* host = std::getenv("PWR_COOP_HOST");
     const char* join = std::getenv("PWR_COOP_JOIN");
-    if (!console && echo <= 0 && !host && !join) return;
-    if (!GameFits()) { std::fprintf(stderr, "coop: not this game's code, left out\n"); return; }
+    if (!GameFits()) { std::fprintf(stderr, "coop: not available: a mod changed the game's code, or this release lacks some of it\n"); return; }
     if (!rt_add_call_hook(FrameLimiter, Frame)) { std::fprintf(stderr, "coop: no hook left\n"); return; }
     if (host || join) {   // (the tests' pair; the code only has to be the same for both)
         CoopLink link;
@@ -168,11 +205,31 @@ extern "C" void msr_coop_install(void) {
         if (const char* server = std::getenv("PWR_COOP_SERVER")) link.server = server;
         link.port = host ? std::atoi(host) : 0;
         if (join && link.server.empty()) link.address = std::string("127.0.0.1:") + join;
-        linking = coop_net_open(link);
+        Open(link);
+    } else if (const char* role = std::getenv("MSR_COOP"); role && *role) {   // the launcher's (coop_menu.cpp)
+        const auto env = [](const char* name) { const char* v = std::getenv(name); return std::string(v ? v : ""); };
+        CoopLink link;
+        link.host = std::string(role) == "host";
+        link.code = env("MSR_COOP_CODE");
+        link.server = env("MSR_COOP_SERVER");
+        link.address = env("MSR_COOP_ADDRESS");
+        link.port = link.host ? CoopPort : 0;
+        Open(link);
     }
     PartnerStart(echo);
-    if (linking) { ProgressStart(host != nullptr); FightStart(); }
+    FightStart();
+    available = true;
 }
+void coop_game_open(const CoopLink& link) {
+    const std::lock_guard<std::mutex> guard(asked_lock);
+    asked = Ask::Open;
+    asked_link = link;
+}
+void coop_game_stop() {
+    const std::lock_guard<std::mutex> guard(asked_lock);
+    asked = Ask::Stop;
+}
+bool coop_game_available() { return available; }
 extern "C" void msr_coop_reset(void) { ProgressReset(); FightReset(); }   // a save state was loaded (state.c)
 extern "C" int msr_coop_linked(void) { return linking && coop_net_linked(); }
 extern "C" void msr_coop_stop(void) { coop_net_close(); }   // the game ends

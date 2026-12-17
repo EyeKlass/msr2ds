@@ -383,7 +383,9 @@ bool coop_net_open(const CoopLink& link) {
     if (sock == NoSock) return false;
     sockaddr_in here{};
     here.sin_family = AF_INET;
-    here.sin_addr.s_addr = htonl(link.local ? INADDR_LOOPBACK : INADDR_ANY);
+    // (PWR_COOP_LOCAL=1, tests: on this computer only, so no firewall asks)
+    const bool local = link.local || std::getenv("PWR_COOP_LOCAL") != nullptr;
+    here.sin_addr.s_addr = htonl(local ? INADDR_LOOPBACK : INADDR_ANY);
     here.sin_port = htons(static_cast<unsigned short>(link.host ? link.port : 0));
     int bound = bind(sock, reinterpret_cast<sockaddr*>(&here), sizeof here);
     if (bound != 0 && link.host && !link.server.empty()) {   // (with a server any port does)
@@ -427,7 +429,7 @@ bool coop_net_open(const CoopLink& link) {
     runner = new std::thread(Run);
     // (the code is the key: it is not logged)
     std::fprintf(stderr, "coop: %s%s%s\n", link.host ? "hosting, waiting for a partner" : "joining", link.server.empty() ? "" : " through the connection server",
-                 link.local ? " on this computer" : "");
+                 local ? " on this computer" : "");
     return true;
 }
 

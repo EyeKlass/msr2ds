@@ -342,6 +342,17 @@ struct LauncherSnapshot {
         bool current = false;     ///< The game's own session: its log is still being written
     };
     enum class Report { Idle, SigningIn, Sending, Sent, Failed };
+    /// Online co-op (native/runtime/msr/coop_menu.cpp; the CO-OP tab, beside REPORT)
+    bool coop_available = true;   ///< The running game has it (not with a mod that changes the game's code)
+    bool coop_on = false;         ///< Hosting or joining
+    bool coop_hosting = false;
+    bool coop_linked = false;     ///< The partner is there
+    bool coop_fetching = false;   ///< The launcher: joining, the partner's save not here yet
+    std::string coop_code;        ///< The join code
+    std::string coop_status;      ///< "Waiting for your partner", "Linked with your partner directly, 23 ms" ...
+    std::string coop_note;        ///< What to do next, or what went wrong
+    bool coop_note_bad = false;
+    std::string coop_server;      ///< The connection server's address, empty for none
     bool report_tab = false;             ///< The REPORT tab is shown (the launcher; the game's menu once it has the logs)
     bool report_option = false;          ///< Reports can be sent from here (an app to sign in with; a way to reach GitHub)
     std::vector<SessionLog> report_logs; ///< The play sessions' logs, newest first
@@ -427,6 +438,11 @@ struct OverlayAction {
         LauncherSyncKeep,         ///< msr-native: save sync's conflict: this device's save goes to the server
         LauncherSyncUseServer,    ///< msr-native: save sync's conflict: the server's save in place of this device's
         LauncherSyncRetry,        ///< msr-native: save sync: ask the server again (it was away, or something failed)
+        CoopHost,                 ///< msr-native: host a co-op game (the launcher's starts the game as well)
+        CoopJoin,                 ///< msr-native: join a partner's game, `text` the join code (the launcher)
+        CoopStop,                 ///< msr-native: end the co-op, or stop joining
+        CoopCopyCode,             ///< msr-native: the join code to the clipboard
+        CoopServer,               ///< msr-native: the connection server's address, `text`
     };
     Kind kind;
     EmulatorSettings emulator{};
@@ -499,6 +515,8 @@ private:
     /// right under Play (how it starts the game).
     void DrawLauncher(const LauncherSnapshot& launcher, float label_width,
                       const std::function<void()>& default_focus, const std::function<void()>& after_play);
+    /// The CO-OP tab: hosting, joining, the join code.
+    void DrawCoop(const LauncherSnapshot& l, float label_width, const std::function<void()>& default_focus);
     /// The launcher's REPORT tab: a bug report, sent to GitHub with a play session's log.
     void DrawReport(const LauncherSnapshot& launcher, float label_width,
                     const std::function<void()>& default_focus);
@@ -562,6 +580,10 @@ private:
     std::array<char, 1024> game_input{}; ///< The launcher's game file field
     std::string game_input_from;         ///< The path it was last filled from
     int sync_confirm = 0;                ///< Save sync's conflict: the answer being asked again (1 keep, 2 the server's)
+    // The CO-OP tab's fields
+    std::array<char, 160> coop_code_input{};
+    std::array<char, 160> coop_server_input{};
+    bool coop_server_editing = false;
     // The REPORT tab's fields, kept while the launcher (or the game) is open
     std::string report_log;               ///< The chosen log's file name ("": the newest)
     bool report_logs_pending = false;     ///< The tab opened before the logs were read: focus the list when they come

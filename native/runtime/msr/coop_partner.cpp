@@ -83,10 +83,26 @@ bool Make(CPU* c, Puppet& p, u32 layer) {
     Name(c, p.kind, &kind);
     const u32 actor = CallGame(c, SpawnActor, {{spawner, Name(c, p.name), kind, SpawnFlags}, {}});
     if (!Valid(actor)) return false;
-    Lua(c, std::string("for _, n in ipairs({'INPUT','MOVEMENT','COLLISION','GRAB','FIRE','GUN','AIM','ABILITY','SPECIALENERGY',"
-                       "'PHASEDISPLACEMENT','DAMAGE','LIFE','ADNSCANNERUSER','BABYHATCHLINGCREATION','SCRIPT','INVENTORY',"
-                       "'ANIMATION'}) do if Game.HasEntityComponent('") + p.name +
-               "', n) then Game.DisableEntityComponent('" + p.name + "', n) end end");
+    const auto part = [&](const char* name) {
+        u32 slot = 0;
+        Name(c, name, &slot);
+        const u32 component = CallGame(c, ActorPart, {{actor, slot}, {}});
+        CallGame(c, DropName, {{slot}, {}});
+        return component;
+    };
+    for (const char* name : {"INPUT", "MOVEMENT", "COLLISION", "GRAB", "FIRE", "GUN", "AIM", "ABILITY", "SPECIALENERGY", "PHASEDISPLACEMENT",
+                             "DAMAGE", "LIFE", "ADNSCANNERUSER", "BABYHATCHLINGCREATION", "SCRIPT", "INVENTORY", "ANIMATION"})
+        if (const u32 component = part(name)) CallGame(c, PartEnable, {{component, 0}, {}});
+    // The part that makes Samus's Metroid hatchling is taken off her altogether. The game starts it whether it is on or
+    // not, and with a second one the next level that loads gets slower with each frame until it hangs (2026-12-17: found
+    // by leaving her parts out one by one; her other 22 do no harm).
+    if (const u32 maker = part("BABYHATCHLINGCREATION")) {
+        const u32 list = rd32(actor + ActorParts), count = rd32(actor + ActorPartCount);
+        u32 kept = 0;
+        for (u32 i = 0; i < count && count <= 64; ++i)
+            if (const u32 component = rd32(list + i * 4); component != maker) wr32(list + 4 * kept++, component);
+        if (kept + 1 == count) wr32(actor + ActorPartCount, kept);
+    }
     CallGame(c, LayerAdd, {{layer, actor}, {}});
     p.actor = actor;
     p.shown = -1;

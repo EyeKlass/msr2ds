@@ -27,11 +27,13 @@ constexpr u32 SamusHandle = 0xF0, BallHandle = 0xF4, PlayerHandle = 0xFC;   // i
 constexpr u32 GameLayer = 0x318, LayerName = 0x0C;   // the level's layer; its name is the area's
 constexpr GameAddr FindActor{0x1C5E0C}, FindFlags{0x705100};   // (game, &name, &flags): the actor, 0 if none
 constexpr GameAddr ActorEnable{0x1B9B64};    // (actor, shown)
+constexpr GameAddr ActorPart{0x1E9878}, PartEnable{0x17F5A0};   // (actor, &name): a component, 0 if none; (component, on)
 constexpr GameAddr SpawnerAt{0x76F260}, SpawnActor{0x1C8540};   // (spawner, name, &class, &flags): the actor
 constexpr GameAddr SpawnFlags{0x706AF4};     // the flags a spawn point gives
 constexpr GameAddr LayerAdd{0x1D7F6C};       // (layer, actor)
 constexpr GameAddr SetPosition{0x1D73E0}, SetAngles{0x1D7200};   // (actor, &vector, 0), (actor, &vector)
 constexpr GameAddr ModelVtable{0x6DC880};    // a Samus model component's
+constexpr u32 ActorParts = 0x44, ActorPartCount = 0x48;   // its components
 constexpr u32 EntityLayer = 0x60, EntityMatrix = 0x64, EntityModel = 0x160;   // the matrix: 3 rows of 4
 constexpr u32 ModelInstance = 0x30, InstanceSkeleton = 0xF0, SkeletonBones = 0xB4, BoneStride = 0x40;
 constexpr u32 SkeletonData = 0x44, DataBones = 0x3C;   // the skeleton's definition: a count first

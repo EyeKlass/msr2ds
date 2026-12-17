@@ -512,6 +512,14 @@ void Meet(CPU* c) {
         const std::string name = NameOf(key.name);
         PutChange(message, {false, key, value, name[0] == '#' ? "" : name, ""});
     }
+    // where its checkpoint is: a partner from another world starts there
+    const u32 mine = NameHash("PLAYER");
+    const auto text = [&](const char* name) {
+        const auto it = store.find({mine, NameHash(name)});
+        return it == store.end() ? std::string() : it->second.bytes;
+    };
+    PutString(message, same ? "" : text("ScenarioID"));
+    PutString(message, text("StartPoint"));
     coop_net_say(message);
     counted.clear();
     synced = true;
@@ -533,6 +541,11 @@ void TakeWorld(CPU* c, Reader& in, const std::string& area) {
     counted.clear();
     synced = true;
     Note("you joined your partner's game");
+    const std::string there = in.String(64), start = in.String(100);
+    if (in.bad || there.empty() || start.empty() || !Known().areas.count(NameHash(there))) return;
+    std::fprintf(stderr, "coop: to the partner's checkpoint, %s in %s\n", start.c_str(), there.c_str());
+    const std::string result = Lua(c, "Game.LoadScenario('c10_samus', " + Quoted(there) + ", " + Quoted(start) + ", 'samus', 1)");
+    if (result.rfind("error", 0) == 0) std::fprintf(stderr, "coop: %s\n", result.c_str());
 }
 
 }   // namespace

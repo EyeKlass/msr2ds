@@ -1,0 +1,33 @@
+// The CO-OP page of the launcher and of the game's menu, behind the scenes (coop_menu.cpp): hosting, joining, the join
+// code, and the host's save fetched for the one who joins.
+#pragma once
+#include <string>
+#include "coop_net.h"
+
+void coop_menu_start(const std::string& user_folder, bool in_game);
+bool coop_menu_changed();   // since the last coop_menu_view (looked at each frame)
+struct CoopView {
+    bool available = true;      // the running game has it (not with a mod that changes the game's code)
+    bool on = false, hosting = false, linked = false;
+    bool fetching = false;      // the launcher: joining, the host's save not here yet
+    std::string code, status, note, server;
+    bool note_bad = false;
+};
+CoopView coop_menu_view();
+void coop_menu_host();                        // in the game: now; in the launcher: for the game about to start
+void coop_menu_join(const std::string& typed);   // the launcher: a code, or code@address without a connection server
+void coop_menu_stop();
+void coop_menu_server(const std::string& address);
+// The launcher, each frame: true once the game should start, with the environment set for it (coop_menu_started clears it)
+bool coop_menu_tick();
+void coop_menu_started();
+
+// The game's side (coop.cpp)
+void coop_game_open(const CoopLink& link);    // from any thread: done on the game's
+void coop_game_stop();
+bool coop_game_available();
+// The save's files as one message, and back (CoopService messages)
+enum CoopServiceKind : unsigned char { SaveRequest = CoopService + 1, SaveFiles = CoopService + 2 };
+std::string coop_pack_save();                 // the game's, as they are on disk
+// Into `folder`/savedata; file: the one last played, from 1. False with the reason in `why`
+bool coop_unpack_save(const std::string& message, const std::string& folder, int& file, std::string& why);
