@@ -146,7 +146,10 @@ constexpr int kMaxHooks = 32;
 uint32_t hook_pcs[kMaxHooks];
 void (*hook_fns[kMaxHooks])(CPU*);
 int hook_count;
-uint64_t hook_bits;   // bit (pc >> 2) & 63 of each hooked pc
+// Which low bits of a pc a hook has, looked at on every call: fine enough that nearly all the calls pass at one look,
+// however many hooks there are (64 bits were enough for a handful; the co-op adds a dozen)
+constexpr uint32_t kHookMap = 8192;
+uint8_t hook_map[kHookMap];
 
 void NoteMissing(const CPU* c) {
     const uint32_t at = c->r[15] | c->thumb;
@@ -213,7 +216,7 @@ extern "C" void rt_set_call_hook(uint32_t pc, void (*fn)(CPU*)) {
 extern "C" int rt_add_call_hook(uint32_t pc, void (*fn)(CPU*)) {
     if (hook_count == kMaxHooks || !fn) return 0;
     hook_pcs[hook_count] = pc; hook_fns[hook_count] = fn; hook_count++;
-    hook_bits |= 1ull << ((pc >> 2) & 63);
+    hook_map[(pc >> 2) & (kHookMap - 1)] = 1;
     return 1;
 }
 
@@ -400,6 +403,8 @@ extern "C" void rt_code_changed(uint32_t base, const uint8_t* original, uint32_t
                          "on the interpreter\n", changed.size(), functions, entries);
 }
 
+extern "C" int rt_code_is_modded(void) { return code_modded; }
+
 extern "C" int rt_has_code(uint32_t pc) {
     return module && Lookup(pc & ~1u, pc & 1) != nullptr;
 }
@@ -458,8 +463,11 @@ extern "C" void rt_run(CPU* c) {
                     return;
                 }
             }
-            if ((hook_bits >> ((ctx.r[15] >> 2) & 63)) & 1 && !ctx.thumb) {
-                for (int i = 0; i < hook_count; i++) if (hook_pcs[i] == ctx.r[15]) hook_fns[i](c);
+            if (hook_map[(ctx.r[15] >> 2) & (kHookMap - 1)] && !ctx.thumb) {
+                const uint32_t at = ctx.r[15];
+                for (int i = 0; i < hook_count && ctx.r[15] == at; i++) if (hook_pcs[i] == at) hook_fns[i](c);
+                if (k_abandoned()) return;
+                if (ctx.r[15] != at) continue;   // the hook did the function's work and went back to its caller
             }
             handler(ctx);
             if (ctx.exit != MsrAot::Exit::Branch || ctx.ticks >= ctx.budget) {

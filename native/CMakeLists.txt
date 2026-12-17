@@ -4,7 +4,7 @@
 # Compilers: GCC or Clang (MinGW-w64 on Windows). Needs SDL3, Vulkan headers and loader, glslc.
 cmake_minimum_required(VERSION 3.16)
 project(msr_native C CXX)
-set(MSR_NATIVE_VERSION "2.5.8b")   # the launcher shows it; the native code's module.json records it
+set(MSR_NATIVE_VERSION "2.5.8d")   # the launcher shows it; the native code's module.json records it
 # Where the launcher looks for newer releases (GitHub owner/repository; its releases must be public): their packages,
 # as tools/package names them, update the installation in place (launcher.cpp)
 set(MSR_UPDATE_REPO "gminustwo/msr2ds" CACHE STRING "GitHub repository whose releases the launcher offers as updates")
@@ -16,6 +16,8 @@ set(MSR_DISCORD_INVITE "https://discord.gg/u5SzfU66ZJ" CACHE STRING "The project
 # player signs in to (GitHub's device sign-in; it opens issues on MSR_UPDATE_REPO and makes the log's gist). Empty: the
 # REPORT tab opens the repository's bug report form instead.
 set(MSR_REPORT_CLIENT_ID "Iv23li7RlomfomIysbBr" CACHE STRING "GitHub App client ID for the launcher's bug reports (empty: the web form)")
+# The connection server the CO-OP tab starts with (runtime/msr/coop_menu.cpp; tools/coop-server), "name" or "name:port"
+set(MSR_COOP_SERVER "" CACHE STRING "Connection server for online co-op (empty: players enter one, or play by address)")
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 20)
 if(NOT CMAKE_BUILD_TYPE)
@@ -188,7 +190,7 @@ set(MSR_NATIVE_SOURCES
   runtime/dsp.c runtime/pica_sw.c runtime/input.c runtime/pica_vk.c runtime/pica_vsgen.c runtime/runtime.c
   runtime/stubs.c runtime/interp.c runtime/interp_full.c runtime/dispatch.cpp runtime/state.c runtime/state_saves.cpp runtime/vk_push.c runtime/vk_rp.c runtime/vk_diag.c runtime/tex_budget.c
   runtime/log.c runtime/release.c runtime/soc.c
-  runtime/msr/settings.cpp runtime/msr/patches.cpp runtime/msr/compositor.cpp runtime/msr/cheats.cpp runtime/msr/gui_assets.cpp runtime/msr/gui_tree.cpp runtime/msr/camera_fov.cpp runtime/msr/room_fog.cpp runtime/msr/draw_lists.cpp runtime/msr/minimap.cpp runtime/msr/glyphs.cpp
+  runtime/msr/settings.cpp runtime/msr/patches.cpp runtime/msr/compositor.cpp runtime/msr/cheats.cpp runtime/msr/coop.cpp runtime/msr/coop_game.cpp runtime/msr/coop_partner.cpp runtime/msr/coop_progress.cpp runtime/msr/coop_fight.cpp runtime/msr/coop_net.cpp runtime/msr/coop_crypto.cpp runtime/msr/coop_menu.cpp runtime/msr/gui_assets.cpp runtime/msr/gui_tree.cpp runtime/msr/camera_fov.cpp runtime/msr/room_fog.cpp runtime/msr/draw_lists.cpp runtime/msr/minimap.cpp runtime/msr/glyphs.cpp
   runtime/msr/textures.cpp runtime/msr/touch_controls.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../src/common/cityhash.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../src/msr/touch_nav.cpp
   runtime/msr/ini.cpp runtime/msr/user_move.cpp runtime/msr/mods.cpp runtime/msr/patch.cpp runtime/msr/layered_fs.cpp runtime/msr/overlay_host.cpp
@@ -270,7 +272,7 @@ target_include_directories(msr-native PRIVATE runtime/msr/compat runtime ${SHO} 
 target_include_directories(msr-native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../externals/audio-decoders)
 set_source_files_properties(runtime/msr/music_decoders.c PROPERTIES COMPILE_OPTIONS "-w")
 target_compile_definitions(msr-native PRIVATE _FILE_OFFSET_BITS=64 MSR_AOT_RUNTIME_SHA256="${MSR_AOT_RUNTIME_SHA256}" MSR_NATIVE
-                           MSR_NATIVE_VERSION="${MSR_NATIVE_VERSION}" MSR_UPDATE_REPO="${MSR_UPDATE_REPO}")
+                           MSR_NATIVE_VERSION="${MSR_NATIVE_VERSION}" MSR_COOP_SERVER="${MSR_COOP_SERVER}" MSR_UPDATE_REPO="${MSR_UPDATE_REPO}")
 # Only the two files that use them, so changing an ID rebuilds those two and not the whole game
 set_source_files_properties(runtime/msr/launcher.cpp runtime/msr/discord.cpp PROPERTIES COMPILE_DEFINITIONS
                             "MSR_DISCORD_APP_ID=\"${MSR_DISCORD_APP_ID}\";MSR_DISCORD_INVITE=\"${MSR_DISCORD_INVITE}\";MSR_REPORT_CLIENT_ID=\"${MSR_REPORT_CLIENT_ID}\"")

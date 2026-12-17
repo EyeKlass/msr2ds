@@ -64,7 +64,8 @@ static inline void wr32(uint32_t a, uint32_t v) { memcpy(g_mem + a, &v, 4); }
 /* dispatch.cpp: the recompiled code */
 void rt_set_entries_file(const char *path);    /* where code the module lacks is listed (build_module.py --extra) */
 void rt_quiet_range(uint32_t lo, uint32_t hi);
-int rt_add_call_hook(uint32_t pc, void (*fn)(CPU *c));   /* another one: up to 32 (0 when full) */
+int rt_add_call_hook(uint32_t pc, void (*fn)(CPU *c));   /* another one: up to 32 (0 when full); fn may do the function's
+                                                           work itself and set the pc to the lr: it is not run then */
 void rt_set_call_hook(uint32_t pc, void (*fn)(CPU *c));   /* fn runs on entry to the ARM function at pc, before it */  /* code placed there on purpose: interpreted without being listed */
 int rt_interpret_step(CPU *c);                 /* interp_full.c: one ARM/Thumb instruction; 1 = SVC, -1 = unknown */
 int rt_module_load(const char *path, const uint8_t text_sha256[32]);   /* 0 when loaded, it fits this runtime and it was
@@ -73,6 +74,7 @@ int rt_has_code(uint32_t pc);                  /* an entry point for pc (bit 0: 
 /* a game mod changed the code at base (as the dump had it, as the mod left it): the recompiled functions covering the
    changed words are turned off, so the fallback interpreter runs them */
 void rt_code_changed(uint32_t base, const uint8_t *original, uint32_t original_size, const uint8_t *modded, uint32_t modded_size);
+int rt_code_is_modded(void);                   /* ...one did */
 /* instructions rewritten while the game runs that the module does not check: their functions run on the interpreter */
 void rt_code_patchable(const uint32_t *words, uint32_t count);
 void rt_cpu_init(CPU *c, uint32_t entry);      /* user mode, RunFast FPSCR, memory, pc (bit 0: Thumb) */

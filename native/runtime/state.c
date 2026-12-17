@@ -148,6 +148,10 @@ static void say(const char *m) {
     pthread_mutex_lock(&msg_lock); snprintf(msg_text, sizeof msg_text, "%s", m); msg_new = 1; pthread_mutex_unlock(&msg_lock);
     fprintf(stderr, "state: %s\n", m);
 }
+void msr_state_note(const char *m) {
+    pthread_mutex_lock(&msg_lock); snprintf(msg_text, sizeof msg_text, "%s", m); msg_new = 1; pthread_mutex_unlock(&msg_lock);
+    fprintf(stderr, "%s\n", m);
+}
 const char *msr_state_message(void) {   /* the newest message once, or NULL */
     static char out[160];
     pthread_mutex_lock(&msg_lock);
@@ -199,7 +203,15 @@ static void *save_job(void *p) {
 static void save_wait(void) { if (save_running) { pthread_join(save_thread, NULL); save_running = 0; } }
 
 /* the settings overlay's Quick save, on the main thread between frames */
+/* Co-op: a state would take one player to another moment than the world both share (the tests' states load at the start) */
+static int not_in_coop(void) {
+    if (!msr_coop_linked() || getenv("PWR_QUICK_LOAD_AT")) return 0;
+    say("No save states while a co-op partner is there");
+    return 1;
+}
+
 void msr_state_quick_save(void) {
+    if (not_in_coop()) return;
     save_wait();
     if (k_freeze(1000)) { say("Not saved: the game is busy, try again"); return; }
     if (gsp_quiesce(1000)) { gsp_release(); k_thaw(); say("Not saved: the GPU is busy, try again"); return; }
@@ -226,6 +238,7 @@ void msr_state_quick_save(void) {
 
 /* the settings overlay's Quick load */
 void msr_state_quick_load(void) {
+    if (not_in_coop()) return;
     save_wait();   /* a save still being written goes first */
     char path[1100]; quick_path(path, sizeof path);
     FILE *f = fopen(path, "rb");
@@ -275,6 +288,7 @@ void msr_state_quick_load(void) {
     dsp_state_load(&dsp);
     fs_state_load(&fs);
     msr_cheats_reset();
+    msr_coop_reset();
     dsp_pause(0);
     gsp_release();
     k_state_resume();

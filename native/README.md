@@ -413,6 +413,35 @@ tests). Tested on Windows with an RTX 5090 at 1x-10x internal resolution (4K = 9
   thread (`kernel.c` `sched_prio`; saved in bit 8 of a state's thread priority): it runs whenever they all wait. Tested
   with Randovania's protocol from a script (handshake, its first query, a 3983-byte request, reconnects, polling
   through two quick loads): answers in ~16 ms, 60 FPS throughout.
+- Online co-op (2026-12-17): two players, each in their own game, in one world. `coop.cpp` runs it once a frame on the
+  game's thread; `coop_game.cpp` is its way into the game (calls, Lua, actors by name).
+  - The partner (`coop_partner.cpp`): an actor of Samus's own class, made as a spawn point makes one, with everything but
+    her model off (a second Samus with her parts on hung the game in its collision code). Each player sends what it shows
+    at most 60 times a second: the area, the position, the facing and the model's 28 bone matrices, ~710 bytes; the other
+    shows it 0.1 s late, between the two states around that moment. The Morph Ball is an actor of its own. Two things
+    hung the next level that loaded, slower with each frame: the part that makes Samus's Metroid hatchling, which the
+    game starts even when it is off (taken out of her parts), and a Samus made while another level was already asked for
+    (`Game.IsLoadingScenarioPending`: waited for).
+  - Progress (`coop_progress.cpp`): the game keeps it in a store (its Blackboard, the game object +0x4A8: named values in
+    named sections, an area's, `GAME`, `PLAYER_INVENTORY`). What changes in one game's goes to the other's. What counts
+    (tanks, DNA, Metroids) goes as what was added, with its cause (the item's flag, the Metroid's group), and a cause
+    counts once on each side. Dying puts the store back to the checkpoint; what both had is written again. A value of the
+    port's own (`COOP_WORLD`) names the world both play.
+  - Fights (`coop_fight.cpp`): a shot is a call of the gun's fire method, made again on the partner actor's own gun with
+    the direction it had; it opens doors but takes nothing from enemies. An enemy is named by its spawn point, and what
+    its life loses in one game it loses in the other. Each game moves its own enemies.
+  - The link (`coop_net.cpp`, `coop_crypto.cpp`): UDP on a thread of its own, sealed with XChaCha20-Poly1305 under a key
+    made from the join code; poses may get lost, messages all arrive in order. Through `tools/coop-server` the two find
+    each other and play directly, or through it where they cannot. `tools/dev/coop_crypto_test.cpp` checks the encryption
+    against the published vectors, `tools/dev/coop_net_test.py` every way two players can meet.
+  - The CO-OP tab (`coop_menu.cpp`): joining fetches the host's save into `user/coop-save` in the launcher, then starts
+    the game on it at the host's checkpoint.
+  - Tests: `PWR_COOP_HOST=<port>` and `PWR_COOP_JOIN=<port>` link two copies on one computer, `PWR_COOP_LOCAL=1` keeps the
+    tab's link there; `PWR_COOP_ECHO=<frames>` shows Samus's own past beside her; `PWR_COOP_CONSOLE=<file>` runs Lua and
+    the game's functions from a file; `PWR_COOP_TRACE=1` logs moves, shots and hits, `PWR_COOP_TIMES=1` the cost (0.2 ms a
+    frame on a Ryzen 9 9950X3D).
+  - Not shared: the map, each game's own movements of the enemies, and reserve tanks' contents. Not with a game mod that
+    changes the game's code (Randovania's).
 - The Mods and Textures tabs follow their folders (2026-11-04, `overlay_host.cpp` ModsScanner): while one of them
   shows, in the launcher or the game, a thread of its own scans the folders again about once a second, so a pack or
   mod copied in with the menu open appears with what it holds (a pack's texture count grows while it is copied), and

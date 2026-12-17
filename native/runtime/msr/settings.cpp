@@ -202,6 +202,11 @@ extern "C" int msr_settings_wide_culling(void) {
 }
 
 // main.c: 4:3 mode as the game starts (not in 3DS mode): its window opens 4:3
+// A co-op partner came or went (coop.cpp): the view's settings as they apply now
+extern "C" void msr_settings_coop(int on) {
+    MSR::Presentation::coop.store(on != 0, std::memory_order_relaxed);
+    MSR::GetOverlay().GetPlayerSettings().Publish();
+}
 extern "C" int msr_settings_aspect_4_3(void) {
     return MSR::GetOverlay().GetPlayerSettings().AsPlayed().aspect_4_3;
 }

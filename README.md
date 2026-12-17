@@ -65,6 +65,7 @@ dump and holds the settings, which are also in an in-game overlay (F1 or Select)
 - Dual-screen handhelds such as the AYN Thor: the bottom screen on the second display (off by default; Android, and Linux in gamescope)
 - Touch controls on phones (Android): a circle pad and buttons on the screen, shown when you touch it; tap the title to start, and the menus' own buttons, files and tabs to use them
 - Sharp interface (off by default): the game's menus, HUD and text with sharp pixels at high resolutions
+- Online co-op for two: see each other, share items and Metroids, fight together ([Online co-op](#online-co-op))
 - Discord Rich Presence: your Discord profile shows the area you're in and the Metroids left (on by default; a switch on the Game tab turns it off)
 - Bug reports from the REPORT tab (in the launcher and in the game's menu), sent to Issues with the log of the session you choose
 
@@ -503,6 +504,33 @@ mods is refused. A state keeps the game's saves with it: loading it puts them ba
 as they were when you made it, so the game's progress and its saves always match.
 The saves it replaces go to `msr/save-backups` first (the newest 10 such backups
 are kept).
+
+## Online co-op
+
+Two players, each in their own game, in one world. You see each other with the right pose, aim and shots, and share items,
+Metroids, DNA, doors and the levels' events. Each player has their own energy and ammunition. A hit on an enemy counts in
+both games, and a Metroid that dies in one dies in the other.
+
+**To host:** open the **CO-OP** tab, in the launcher or in the game's menu, and choose **Host a game**. You get a join code;
+give it only to the person you want in your game. Your partner joins the file you play.
+
+**To join:** type the code on the launcher's **CO-OP** tab and choose **Join**. The game starts with a copy of your partner's
+save, kept in `user/coop-save`, so your own saves stay as they are. Open the file your partner plays, and you start at their
+last checkpoint.
+
+**Finding each other.** With a connection server, the code is all it takes; both players enter the same one on the CO-OP
+tab. It is a small program anyone can run: [tools/coop-server](tools/coop-server). Without one, the host opens UDP port
+47800 in their router, and the partner types the code followed by `@` and the host's address, for example
+`ABCD-EFGH-JKMN@203.0.113.5`. Everything is encrypted with a key made from the code: a connection server cannot read it.
+
+Good to know:
+
+- Both need the same version of msr2ds. The USA, European and Japanese releases have not been mixed in a test yet.
+- While your partner is there, the view is 16:9 at the normal zoom and save states are off.
+- You can be in different areas; you then don't see each other, but what you find is still shared.
+- Each game moves its own enemies, so an enemy can stand somewhere else on your partner's screen.
+- A suit your partner finds is yours as well, and you wear it at once.
+- The map is not shared. Co-op does not work together with Randovania or another mod that changes the game's code.
 
 ## Extras
 

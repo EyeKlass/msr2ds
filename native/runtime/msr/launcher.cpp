@@ -72,7 +72,8 @@
 #include "dump.h"
 #include "ini.h"
 #include "mods.h"
-#include "msr.h"
+#include "msr.h"
+#include "coop_menu.h"
 #include "msr/overlay.h"
 #include "recomp_saves/recomp_saves_c.h"
 
@@ -113,6 +114,7 @@ void video_forget_ended_opening(void);
 #endif
 }
 
+extern "C" void msr_launcher_action(int kind, const char* text);   // (below)
 namespace {
 
 namespace fs = std::filesystem;
@@ -3137,9 +3139,28 @@ bool StartGame() {
     return true;
 }
 
+// The CO-OP tab (coop_menu.cpp)
+void CoopTo(Snapshot& s) {
+    const CoopView view = coop_menu_view();
+    s.coop_available = view.available;
+    s.coop_on = view.on;
+    s.coop_hosting = view.hosting;
+    s.coop_linked = view.linked;
+    s.coop_fetching = view.fetching;
+    s.coop_code = view.code;
+    s.coop_status = view.status;
+    s.coop_note = view.note;
+    s.coop_note_bad = view.note_bad;
+    s.coop_server = view.server;
+}
+
 void Publish() {
     Snapshot s;
-    const bool sync = SyncChanged();
+    if (coop_menu_tick()) {   // a co-op game is to start: the host's, or the one joining, with the partner's save here
+        msr_launcher_action(static_cast<int>(MSR::OverlayAction::Kind::LauncherPlay), nullptr);
+        coop_menu_started();
+    }
+    const bool sync = SyncChanged() | coop_menu_changed();
     {
         std::scoped_lock lock{S.lock};
         if (!S.dirty && !sync) return;
@@ -3200,6 +3221,7 @@ void Publish() {
     static const bool browse = CanBrowse();
     s.can_browse = browse;
     SyncTo(s);
+    CoopTo(s);
     MSR::GetOverlay().SetLauncher(s);
 }
 
@@ -3209,7 +3231,7 @@ bool game_reports = false;   // (msr_report_game_start's ReportOption)
 bool game_without_launcher = false;   // (msr_report_game_start's: MSR_STARTED_BY direct or skip, StartGame's)
 void PublishGame() {
     Snapshot s;
-    const bool sync = SyncChanged();
+    const bool sync = SyncChanged() | coop_menu_changed();
     {
         std::scoped_lock lock{S.lock};
         if (!S.in_game || (!S.dirty && !sync)) return;
@@ -3227,6 +3249,7 @@ void PublishGame() {
     s.report_option = game_reports;
     s.quit_to_launcher = game_without_launcher;
     SyncTo(s);
+    CoopTo(s);
     MSR::GetOverlay().SetLauncher(s);
 }
 
@@ -3238,6 +3261,7 @@ void PublishGame() {
 extern "C" void msr_report_game_start(const char* user_dir) {
     S.user = FromUtf8(user_dir && *user_dir ? user_dir : "user");
     game_reports = ReportOption();
+    coop_menu_start(Utf8(S.user), true);
     if (const char* by = std::getenv("MSR_STARTED_BY")) game_without_launcher = !std::strcmp(by, "direct") || !std::strcmp(by, "skip");
 #ifdef __ANDROID__
     // no launcher runs beside the game there: the look at the releases is made here, for its next start (UpdateWaiting)
@@ -3290,6 +3314,13 @@ extern "C" void msr_launcher_action(int kind, const char* text) {
         }
         break;
     }
+    case Kind::CoopHost: coop_menu_host(); break;
+    case Kind::CoopJoin: coop_menu_join(text ? text : ""); break;
+    case Kind::CoopStop: coop_menu_stop(); break;
+    case Kind::CoopServer: coop_menu_server(text ? text : ""); break;
+    case Kind::CoopCopyCode:
+        if (const std::string code = coop_menu_view().code; !code.empty()) SDL_SetClipboardText(code.c_str());
+        break;
     case Kind::LauncherSyncKeep: recomp_saves_keep_local(); break;
     case Kind::LauncherSyncUseServer: recomp_saves_use_server(); break;
     case Kind::LauncherSyncRetry: recomp_saves_retry(); break;
@@ -3504,6 +3535,7 @@ int Launcher() {
     started_by = "launcher";   // (its Play, also after a game started without it)
     const std::string settings = Utf8(S.settings);
     msr_settings_load(settings.c_str());
+    coop_menu_start(Utf8(S.user), false);
     msr_save_sync_start(Utf8(S.user).c_str(), 0);   // save sync (save_sync.cpp), when set up: the server asked now
     msr_discord_start(1);   // Discord Rich Presence: "In the launcher" (discord.cpp)
     {

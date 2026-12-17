@@ -542,7 +542,14 @@ PlayerSettings PlayerSettings::AsPlayed() const {
     if (s.aspect_4_3) {   // 4:3 mode: the 3DS's width (the player's widescreen settings kept for when it is off)
         s.widescreen = s.ultrawide = s.fill_16_10 = false;
     }
-    if (!Presentation::original.load(std::memory_order_relaxed)) return s;
+    if (!Presentation::original.load(std::memory_order_relaxed)) {
+        if (Presentation::coop.load(std::memory_order_relaxed)) {
+            s.widescreen = true;
+            s.ultrawide = s.fill_16_10 = s.aspect_4_3 = false;
+            s.camera_zoom = 1.f;
+        }
+        return s;
+    }
     // 3DS mode: the 3DS's 5:3 view at the game's own camera (the screens are video.c's, set by main.c at the start). The
     // two-screen layouts neither squeeze nor zoom the world's draws (msr_single), so a wider view or a zoom would only
     // widen the camera there. The video and texture settings stay the player's.
@@ -1469,7 +1476,8 @@ void Overlay::DrawMenu(float scale, bool appearing) {
     bool emulator_changed = false;
 
     // An eighth page, REPORT (a bug report sent to GitHub with a session's log): the launcher's, and the game's menu's
-    const int TabCount = l.report_tab ? 8 : 7;
+    // A ninth, CO-OP, with it.
+    const int TabCount = l.report_tab ? 9 : 7;
     if (tab >= TabCount) tab = 0;
     if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_PageUp, false)) {
         requested_tab = (tab + TabCount - 1) % TabCount;
@@ -1546,13 +1554,13 @@ void Overlay::DrawMenu(float scale, bool appearing) {
     // PageUp / PageDown (above) or a click change it; focus stays in the page.
     if (requested_tab >= 0) tab = requested_tab;
     {
-        static constexpr const char* names[8] = {"GAME", "DISPLAY", "HUD", "CONTROLS", "MODS", "TEXTURES", "CHEATS", "REPORT"};
+        static constexpr const char* names[9] = {"GAME", "DISPLAY", "HUD", "CONTROLS", "MODS", "TEXTURES", "CHEATS", "REPORT", "CO-OP"};
         ImDrawList* draw = ImGui::GetWindowDrawList();
         float px = 17.f * scale, track = 2.5f * scale;
         const float pad = 14.f * scale, h = 36.f * scale;
         const ImVec2 start = ImGui::GetCursorScreenPos();
         const float avail = ImGui::GetContentRegionAvail().x;
-        float widths[8], total = 0.f;
+        float widths[9], total = 0.f;
         for (int i = 0; i < TabCount; ++i) total += widths[i] = Theme::Measure(Theme::title_font, px, names[i], track);
         if (const float room = avail - TabCount * pad * 2.f; total > room && total > 0.f) {   // (the launcher's eight: smaller)
             const float k = std::max(.6f, room / total);
@@ -2272,6 +2280,10 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             DrawReport(l, label_width, default_focus);
             end_tab_item();
         }
+        if (l.report_tab && tab_item("Co-op", 8)) {
+            DrawCoop(l, label_width, default_focus);
+            end_tab_item();
+        }
     }
     requested_tab = -1;
 
@@ -2698,6 +2710,87 @@ void Overlay::DrawSaveSync(const LauncherSnapshot& l, float label_width) {
     ImGui::PopTextWrapPos();
     ImGui::EndGroup();
     ImGui::Spacing();
+}
+
+// The CO-OP tab (native/runtime/msr/coop_menu.cpp): two players in one world, each in their own game. The host shows a
+// join code; the partner types it in the launcher.
+void Overlay::DrawCoop(const LauncherSnapshot& l, float label_width, const std::function<void()>& default_focus) {
+    const ImVec4 good{.53f, .89f, .6f, 1.f}, bad{1.f, .55f, .45f, 1.f}, accent{.43f, .8f, .98f, 1.f};
+    const auto wrapped = [](const ImVec4& color, const std::string& text) {
+        ImGui::PushTextWrapPos(0.f);
+        ImGui::TextColored(color, "%s", text.c_str());
+        ImGui::PopTextWrapPos();
+    };
+    const auto note = [&] {
+        if (l.coop_note.empty()) return;
+        if (l.coop_note_bad) wrapped(bad, l.coop_note);
+        else Note(l.coop_note.c_str());
+    };
+    Section("ONLINE CO-OP");
+    if (!l.coop_available) {
+        Note("Not with the game mod that is on: it changes the game's code. Turn it off on the Mods tab to play co-op.");
+        return;
+    }
+    if (l.coop_on) {
+        if (l.coop_hosting) {   // the code, large, in the menu's orange
+            Note("Your partner types this join code in their launcher's CO-OP tab:");
+            const float px = ImGui::GetFontSize() * 2.2f;
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            Theme::Text(ImGui::GetWindowDrawList(), Theme::title_font, px, {at.x, at.y + px * .6f}, Theme::Orange,
+                        l.coop_code.c_str(), px * .08f, 0);
+            ImGui::Dummy({0.f, px * 1.2f});
+            if (ImGui::Button("Copy the code", {-FLT_MIN, 0.f})) {
+                Act(OverlayAction::Kind::CoopCopyCode);
+            }
+            default_focus();
+            Note("Give it only to the person you want in your game: whoever has it can join.");
+        }
+        wrapped(l.coop_linked ? good : accent, l.coop_status);
+        note();
+        if (ImGui::Button(l.coop_fetching ? "Cancel" : "End the co-op", {-FLT_MIN, 0.f})) {
+            Act(OverlayAction::Kind::CoopStop);
+        }
+        if (!l.coop_hosting) default_focus();
+    } else {
+        note();
+        ImGui::BeginDisabled(l.active && !l.can_play);
+        if (ImGui::Button(l.active ? "Host a game (starts the game)" : "Host a game", {-FLT_MIN, 0.f})) {
+            Act(OverlayAction::Kind::CoopHost);
+        }
+        default_focus();
+        ImGui::EndDisabled();
+        Note("Your partner joins the file you play. You get a join code for them.");
+        if (l.active) {
+            Section("JOIN A PARTNER");
+            ImGui::BeginDisabled(!l.can_play);
+            Label("Join code", label_width);
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            const bool entered = ImGui::InputTextWithHint("##coopcode", "ABCD-EFGH-JKMN", coop_code_input.data(),
+                                                          coop_code_input.size(), ImGuiInputTextFlags_EnterReturnsTrue);
+            if (ImGui::Button("Join", {-FLT_MIN, 0.f}) || entered) {
+                Act(OverlayAction::Kind::CoopJoin, 0, coop_code_input.data());
+            }
+            ImGui::EndDisabled();
+            Note("The game starts with a copy of your partner's save, kept apart (user/coop-save): your own saves stay as they are.");
+        } else {
+            Note("To join a partner instead, go back to the launcher: its CO-OP tab takes their code.");
+        }
+    }
+    Section("HOW IT WORKS");
+    Note("You see each other, and share items, Metroids, DNA and the levels' events; each has their own energy and "
+         "ammunition. Hits on an enemy count for both. The view is 16:9 at the normal zoom while your partner is there, "
+         "and save states are off.");
+    if (l.coop_on) return;
+    Label("Connection server", label_width);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (!coop_server_editing) std::snprintf(coop_server_input.data(), coop_server_input.size(), "%s", l.coop_server.c_str());
+    ImGui::InputTextWithHint("##coopserver", "None: play by address", coop_server_input.data(), coop_server_input.size());
+    coop_server_editing = ImGui::IsItemActive();
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        Act(OverlayAction::Kind::CoopServer, 0, coop_server_input.data());
+    }
+    Note("It lets two players find each other by the code alone; both need the same one. What you play is encrypted: the "
+         "server cannot read it.");
 }
 
 // The REPORT tab (msr-native's launcher, launcher.cpp's bug reports section): the repository's bug report form, asked
