@@ -64,7 +64,8 @@ static inline void wr32(uint32_t a, uint32_t v) { memcpy(g_mem + a, &v, 4); }
 /* dispatch.cpp: the recompiled code */
 void rt_set_entries_file(const char *path);    /* where code the module lacks is listed (build_module.py --extra) */
 void rt_quiet_range(uint32_t lo, uint32_t hi);
-int rt_add_call_hook(uint32_t pc, void (*fn)(CPU *c));   /* another one: up to 32 (0 when full) */
+int rt_add_call_hook(uint32_t pc, void (*fn)(CPU *c));   /* another one: up to 32 (0 when full); fn may do the function's
+                                                           work itself and set the pc to the lr: it is not run then */
 void rt_set_call_hook(uint32_t pc, void (*fn)(CPU *c));   /* fn runs on entry to the ARM function at pc, before it */  /* code placed there on purpose: interpreted without being listed */
 int rt_interpret_step(CPU *c);                 /* interp_full.c: one ARM/Thumb instruction; 1 = SVC, -1 = unknown */
 int rt_module_load(const char *path, const uint8_t text_sha256[32]);   /* 0 when loaded, it fits this runtime and it was

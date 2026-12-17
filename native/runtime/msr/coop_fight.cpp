@@ -1,9 +1,10 @@
 // Fighting together (online co-op): the partner's shots, and enemies whose life both players take.
 //
 // Shots. Samus's guns are objects of her gun component, and of the Morph Ball's: each beam, the missiles, the bombs. A
-// shot is a call of the gun's fire method (table +0x18) with a small structure; where it goes the gun reads from its
-// owner. The partner's actor has the same guns, so each shot of this player's is called again on them in the partner's
-// game, when her pose of that moment shows (PartnerClock). What such a shot hits loses nothing by it (EnemyHit): the
+// shot is a call of the gun's fire method (table +0x18) with a small structure; where it starts the gun reads from its
+// owner's cannon, and where it goes from the owner's aim (AimDirection). The partner's actor has the same guns, so each
+// shot of this player's is called again on them in the partner's game, when her pose of that moment shows
+// (PartnerClock), with the direction it had here: her actor has no aim of its own. What such a shot hits loses nothing by it (EnemyHit): the
 // damage comes from the game of the one who shot. Doors and blocks do open, in both games.
 //
 // Enemies. Each game moves its own; a spawn point has the same name in both, so an enemy is named by the point it came
@@ -33,14 +34,17 @@ constexpr u32 GunOwner = 0x0C, GunFire = 0x18;
 constexpr u32 BeamGroups = 0x6C, BeamGroupCount = 0x70, BeamGroupSize = 0x18, Missiles = 0x84, MissileCount = 0x88;
 // The fire methods of the gun classes
 constexpr std::array<GameAddr, 8> Fires{{{0x24EBB0}, {0x2DC420}, {0x2788CC}, {0x2B07D0}, {0x2B17E8}, {0x2C3A80}, {0x2CEB10}, {0x5959C4}}};
+constexpr GameAddr AimDirection{0x5A63F4};      // (aim component, kind, &direction)
 constexpr u32 ShotWords = 4;                    // of the structure a shot is called with
 
 bool on = false, trace = false;
 bool repeating = false;   // a shot of the partner's is being called: not one of this player's
+bool asking = false;      // the game's aim is asked by the port
 
-struct Shot { u32 at_ms = 0, gun = 0; bool ball = false; std::array<u32, ShotWords> words{}; };
+struct Shot { u32 at_ms = 0, gun = 0; bool ball = false; std::array<u32, ShotWords> words{}; bool aimed = false; std::array<float, 3> way{}; };
 std::vector<Shot> fired;        // this player's, since the last tick
 std::deque<Shot> coming;        // the partner's, until their moment
+Shot current;                   // ...the one being repeated
 
 struct Enemy { u32 point = 0; u32 actor = 0; float life = 0; bool known = false; };
 std::map<std::string, Enemy> enemies;   // by their spawn point's name
@@ -60,6 +64,28 @@ void FireHook(CPU* c) {
     shot.ball = ball;
     for (u32 i = 0; i < ShotWords; ++i) shot.words[i] = rd32(how + i * 4);
     fired.push_back(shot);
+}
+
+// The direction of a shot being fired: this player's is noted, the partner's answered
+void AimHook(CPU* c) {
+    const u32 aim = c->r[0], out = c->r[2];
+    if (asking || !ValidRange(out, 12)) return;
+    if (repeating) {
+        if (!current.aimed) return;
+        for (u32 i = 0; i < 3; ++i) Wf(out + i * 4, current.way[i]);
+        c->r[15] = c->r[14] & ~1u;
+        c->thumb = c->r[14] & 1;
+        return;
+    }
+    if (fired.empty() || fired.back().aimed || !ValidRange(aim, 12) || rd32(aim + ComponentActor) != Held(PlayerHandle)) return;
+    const float zero[3] = {};
+    const u32 at = Put(zero, sizeof zero);
+    asking = true;
+    CallGame(c, AimDirection, {{aim, c->r[1], at}, {}});
+    asking = false;
+    Shot& shot = fired.back();
+    for (u32 i = 0; i < 3; ++i) shot.way[i] = Rf(at + i * 4);
+    shot.aimed = std::isfinite(shot.way[0]) && std::isfinite(shot.way[1]) && std::isfinite(shot.way[2]);
 }
 
 void SpawnHook(CPU* c) {
@@ -125,6 +151,7 @@ void Repeat(CPU* c, const Shot& shot) {
     const bool ours = std::any_of(Fires.begin(), Fires.end(), [&](const GameAddr& f) { return f == fire; });
     u32 result = 0;
     if (ours) {
+        current = shot;
         repeating = true;
         result = CallGame(c, fire, {{gun, Put(shot.words.data(), ShotWords * 4)}, {}});
         repeating = false;
@@ -142,6 +169,7 @@ void FightStart() {
     if (!u32{SpawnPointSpawn} || !u32{EnemyDamage} || (rd32(SpawnPointSpawn) >> 16) != 0xE92D || (rd32(EnemyDamage) >> 16) != 0xE92D) return;
     on = rt_add_call_hook(SpawnPointSpawn, SpawnHook) && rt_add_call_hook(EnemyDamage, EnemyHit);
     for (const GameAddr& at : Fires) on = on && rt_add_call_hook(at, FireHook);
+    on = on && u32{AimDirection} && (rd32(AimDirection) >> 16) == 0xE92D && rt_add_call_hook(AimDirection, AimHook);
     if (!on) std::fprintf(stderr, "coop: no hooks left for the fights\n");
 }
 
@@ -158,6 +186,8 @@ void FightTick(CPU* c, const std::string& area, bool together) {
         std::string message(1, static_cast<char>(ShotMessage));
         PutU32(message, NameHash(area)); PutU32(message, shot.at_ms); PutU32(message, shot.gun); PutU32(message, shot.ball);
         for (const u32 word : shot.words) PutU32(message, word);
+        PutU32(message, shot.aimed);
+        for (const float way : shot.way) { u32 bits; std::memcpy(&bits, &way, 4); PutU32(message, bits); }
         coop_net_say(message);
     }
     fired.clear();
@@ -199,6 +229,8 @@ void FightMessage(CPU* c, const std::string& message, const std::string& area) {
         Shot shot;
         shot.at_ms = GetU32(message, at); shot.gun = GetU32(message, at); shot.ball = GetU32(message, at) != 0;
         for (u32& word : shot.words) word = GetU32(message, at);
+        shot.aimed = GetU32(message, at) != 0;
+        for (float& way : shot.way) { const u32 bits = GetU32(message, at); std::memcpy(&way, &bits, 4); if (!(std::fabs(way) <= 2.f)) shot.aimed = false; }
         if (at == message.size() && coming.size() < 64) coming.push_back(shot);
         return;
     }

@@ -289,7 +289,8 @@ Store Shared(const Store& store) {
 void SetItem(CPU* c, const std::string& item, double value) {
     char number[40];
     std::snprintf(number, sizeof number, "%.6g", value);
-    Lua(c, "Game.SetItemAmount('Samus', " + Quoted(item) + ", " + number + ")");
+    const std::string result = Lua(c, "Game.SetItemAmount(Game.GetPlayerName(), " + Quoted(item) + ", " + number + ")");   // (the Morph Ball is another actor)
+    if (result.rfind("error", 0) == 0) std::fprintf(stderr, "coop: %s not set: %s\n", item.c_str(), result.c_str());
 }
 void AddItem(CPU* c, const std::string& item, double more) {
     const Store now = ReadStore(0);

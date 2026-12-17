@@ -459,7 +459,10 @@ extern "C" void rt_run(CPU* c) {
                 }
             }
             if ((hook_bits >> ((ctx.r[15] >> 2) & 63)) & 1 && !ctx.thumb) {
-                for (int i = 0; i < hook_count; i++) if (hook_pcs[i] == ctx.r[15]) hook_fns[i](c);
+                const uint32_t at = ctx.r[15];
+                for (int i = 0; i < hook_count && ctx.r[15] == at; i++) if (hook_pcs[i] == at) hook_fns[i](c);
+                if (k_abandoned()) return;
+                if (ctx.r[15] != at) continue;   // the hook did the function's work and went back to its caller
             }
             handler(ctx);
             if (ctx.exit != MsrAot::Exit::Branch || ctx.ticks >= ctx.budget) {
