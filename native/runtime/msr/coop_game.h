@@ -94,5 +94,6 @@ void FightTick(CPU* c, const std::string& area, bool together);
 void FightMessage(CPU* c, const std::string& message, const std::string& area);
 bool FightKillBoss(CPU* c);
 std::string StoreText(int which);   // (tests) every value of one of the game's stores
+std::string EnemyText();            // (tests) the enemies of this area that both fight, and their life
 
 }   // namespace coop
