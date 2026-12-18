@@ -3153,6 +3153,11 @@ void CoopTo(Snapshot& s) {
     s.coop_note_bad = view.note_bad;
     s.coop_online = view.online;
     s.coop_failed = view.failed;
+    s.coop_open_to_anyone = view.open_to_anyone;
+    s.coop_name = view.name;
+    s.coop_looking = view.looking;
+    s.coop_rooms.clear();
+    for (const CoopRoom& r : view.rooms) s.coop_rooms.push_back({r.code, r.name, r.players, r.max, r.same});
 }
 
 void Publish() {
@@ -3318,6 +3323,10 @@ extern "C" void msr_launcher_action(int kind, const char* text) {
     case Kind::CoopHost: coop_menu_host(); break;
     case Kind::CoopJoin: coop_menu_join(text ? text : ""); break;
     case Kind::CoopStop: coop_menu_stop(); break;
+    case Kind::CoopOpenToAnyone: coop_menu_open_to_anyone(text && *text == '1'); break;
+    case Kind::CoopName: coop_menu_name(text ? text : ""); break;
+    case Kind::CoopBrowse: coop_menu_browse(); break;
+    case Kind::CoopJoinAny: coop_menu_join_any(); break;
     case Kind::CoopCopyCode:
         if (const std::string code = coop_menu_view().code; !code.empty()) SDL_SetClipboardText(code.c_str());
         break;

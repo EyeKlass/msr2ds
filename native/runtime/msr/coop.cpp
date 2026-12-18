@@ -7,6 +7,8 @@
 //
 // PWR_COOP_HOST=1, PWR_COOP_JOIN=1 (tests only): a pair through the room service; the host writes its code to
 // PWR_COOP_CODE_FILE, the one joining waits for it there. PWR_COOP_DIRECT=1: a direct connection allowed (coop_net.cpp).
+// PWR_COOP_PUBLIC=<name>: the tests' host is in the list of open games under that name. PWR_COOP_JOIN_DELAY=<s>: a game
+// started by the launcher to join links that much later (the place its host keeps for it).
 // PWR_COOP_TIMES=1 (tests only): what the co-op costs the game's thread. PWR_COOP_OFF=1: none of it, not even its hooks.
 // PWR_COOP_CONSOLE=<file> (tests only): when the file is there, its lines run on the game's thread, the results go to the
 // log and to <file>.out, and the file is removed:
@@ -125,6 +127,8 @@ std::string Trimmed(std::string s) {
 bool linking = false, available = false;
 int echo = 0;
 const char* join_file = nullptr;   // (tests: the code to join comes in this file)
+CoopLink later;                    // (tests: a link opened later)
+double later_at = 0;
 // What the menu asked for, done on the game's thread
 std::mutex asked_lock;
 enum class Ask { Nothing, Open, Stop } asked = Ask::Nothing;
@@ -206,6 +210,7 @@ void Frame(CPU* c) {
             }
         }
     }
+    if (later_at && Now() >= later_at) { later_at = 0; Open(later); }
     Answer();
     if (linking) {   // the host's code on the screen once its game is open
         static std::string shown;
@@ -243,15 +248,20 @@ extern "C" void msr_coop_install(void) {
         CoopLink link;
         link.host = true;
         link.direct = std::getenv("PWR_COOP_DIRECT") != nullptr;
+        if (const char* listed = std::getenv("PWR_COOP_PUBLIC")) { link.listed = true; link.name = listed; }
         Open(link);
     } else if (join) {
         join_file = std::getenv("PWR_COOP_CODE_FILE");
     } else if (const char* role = std::getenv("MSR_COOP"); role && *role) {   // the launcher's (coop_menu.cpp)
-        const char* code = std::getenv("MSR_COOP_CODE");
+        const auto env = [](const char* name) { const char* v = std::getenv(name); return std::string(v ? v : ""); };
         CoopLink link;
         link.host = std::string(role) == "host";
-        link.code = code ? code : "";
-        Open(link);
+        link.code = env("MSR_COOP_CODE");
+        link.listed = env("MSR_COOP_PUBLIC") == "1";
+        link.name = env("MSR_COOP_NAME");
+        link.token = env("MSR_COOP_TOKEN");
+        if (const double delay = std::atof(env("PWR_COOP_JOIN_DELAY").c_str()); delay > 0 && !link.host) { later = link; later_at = Now() + delay; }
+        else Open(link);
     }
     PartnerStart(echo);
     FightStart();

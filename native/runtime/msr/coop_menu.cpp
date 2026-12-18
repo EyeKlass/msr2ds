@@ -1,7 +1,9 @@
 // The CO-OP page behind the scenes (coop_menu.h). The host's game opens itself on the room service and shows the join
 // code it gets; the one who joins types it in the launcher, which links to the host's game, gets its save and starts the
 // game on it, in a folder of its own (user/coop-save, one earlier copy kept beside it): the player's own saves are never
-// touched. The game then links again (the environment's MSR_COOP: host or join, and MSR_COOP_CODE).
+// touched. The game then links again (the environment's MSR_COOP: host or join, MSR_COOP_CODE, MSR_COOP_TOKEN; hosting:
+// MSR_COOP_PUBLIC, MSR_COOP_NAME). Open to anyone, the host's game is in the launcher's list of open games under the
+// name chosen here; the choice and the name are kept in user/msr/coop.txt.
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -13,6 +15,7 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <random>
 #include <utility>
 #include <vector>
 #include "coop_menu.h"
@@ -26,6 +29,11 @@ bool in_game = false, fetching = false, start = false, changed = true, note_bad 
 bool on = false;         // hosting or joining
 CoopLink link;
 std::string note, last_status;
+bool open_to_anyone = false;
+std::string name;        // in the list of open games
+double browse_until = 0;
+std::vector<CoopRoom> rooms;
+double looking_since = 0;   // "Join any public room": since when (0: not looking)
 double asked = -1e9;
 
 double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -61,6 +69,29 @@ bool Safe(const std::string& path) {
         from = end + 1;
     }
     return true;
+}
+
+// A name for the list: letters, digits, spaces and a few marks, 16 at most
+std::string CleanName(const std::string& typed) {
+    std::string out;
+    for (const char c : typed) {
+        if (out.size() >= 16) break;
+        if (std::isalnum(static_cast<unsigned char>(c)) || std::strchr(" -_.'!", c)) out += c;
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    while (!out.empty() && out.front() == ' ') out.erase(0, 1);
+    return out;
+}
+void SaveOptions() {   // under lock
+    std::error_code e;
+    fs::create_directories(user / "msr", e);
+    std::ofstream(user / "msr" / "coop.txt") << "open_to_anyone=" << (open_to_anyone ? 1 : 0) << "\nname=" << name << "\n";
+}
+std::string NewToken() {
+    std::random_device random;
+    char text[17];
+    std::snprintf(text, sizeof text, "%08x%08x", static_cast<unsigned>(random()), static_cast<unsigned>(random()));
+    return text;
 }
 
 }   // namespace
@@ -132,6 +163,12 @@ void coop_menu_start(const std::string& user_folder, bool game) {
     const std::lock_guard<std::mutex> guard(lock);
     user = Path(user_folder);
     in_game = game;
+    std::ifstream options(user / "msr" / "coop.txt");
+    for (std::string line; std::getline(options, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("open_to_anyone=", 0) == 0) open_to_anyone = line.substr(15) == "1";
+        if (line.rfind("name=", 0) == 0) name = CleanName(line.substr(5));
+    }
     if (game && !Env("MSR_COOP").empty()) {   // started by the launcher for it: the game opens the link itself (coop.cpp)
         on = true;
         link.host = Env("MSR_COOP") == "host";
@@ -165,6 +202,10 @@ CoopView coop_menu_view() {
     view.status = view.on ? last_status : "";
     view.note = note;
     view.note_bad = note_bad;
+    view.open_to_anyone = open_to_anyone;
+    view.name = name;
+    view.rooms = rooms;
+    view.looking = looking_since > 0;
     return view;
 }
 
@@ -174,6 +215,8 @@ void coop_menu_host() {
         const std::lock_guard<std::mutex> guard(lock);
         link = CoopLink{};
         link.host = true;
+        link.listed = open_to_anyone;
+        link.name = name.empty() ? "Player" : name;
         on = true;
         note_bad = false;
         note.clear();
@@ -209,12 +252,42 @@ void coop_menu_join(const std::string& typed) {
     }
 }
 
+void coop_menu_open_to_anyone(bool open) {
+    const std::lock_guard<std::mutex> guard(lock);
+    open_to_anyone = open;
+    changed = true;
+    SaveOptions();
+}
+
+void coop_menu_name(const std::string& typed) {
+    const std::lock_guard<std::mutex> guard(lock);
+    name = CleanName(typed);
+    changed = true;
+    SaveOptions();
+}
+
+void coop_menu_join_any() {
+    const std::lock_guard<std::mutex> guard(lock);
+    if (in_game || on) return;
+    looking_since = Now();
+    browse_until = Now() + 2;
+    note.clear();
+    note_bad = false;
+    changed = true;
+}
+
+void coop_menu_browse() {
+    const std::lock_guard<std::mutex> guard(lock);
+    browse_until = Now() + 2;
+}
+
 void coop_menu_stop() {
     bool game;
     {
         const std::lock_guard<std::mutex> guard(lock);
         link = CoopLink{};
         on = fetching = start = false;
+        looking_since = 0;
         note.clear();
         changed = true;
         game = in_game;
@@ -225,23 +298,64 @@ void coop_menu_stop() {
 
 bool coop_menu_tick() {
     static bool first = true;
-    if (first) {   // PWR_COOP_AUTO=host, or join:<code> (tests): as if chosen on the page
+    if (first) {   // PWR_COOP_AUTO=host, join:<code> or any (tests): as if chosen on the page
         first = false;
         const std::string what = Env("PWR_COOP_AUTO");
         if (what == "host") coop_menu_host();
+        if (what == "any") coop_menu_join_any();
         if (what.rfind("join:", 0) == 0) coop_menu_join(what.substr(5));
     }
-    bool fetch;
+    bool fetch, browse;
     {
         const std::lock_guard<std::mutex> guard(lock);
         fetch = fetching;
+        if (looking_since > 0) browse_until = std::max(browse_until, Now() + 2);
+        browse = !in_game && !on && Now() < browse_until;
+    }
+    if (browse) {   // the open games, while the launcher's CO-OP tab shows them
+        std::vector<CoopRoom> now = coop_net_rooms();
+        const auto same = [](const std::vector<CoopRoom>& a, const std::vector<CoopRoom>& b) {
+            if (a.size() != b.size()) return false;
+            for (std::size_t i = 0; i < a.size(); ++i)
+                if (a[i].code != b[i].code || a[i].name != b[i].name || a[i].players != b[i].players || a[i].same != b[i].same) return false;
+            return true;
+        };
+        std::string pick;
+        {
+            const std::lock_guard<std::mutex> guard(lock);
+            if (!same(now, rooms)) {
+                if (now.size() != rooms.size()) std::fprintf(stderr, "coop: %zu open games listed\n", now.size());
+                rooms = std::move(now);
+                changed = true;
+            }
+            if (looking_since > 0) {   // "Join any public room": the fullest that still takes a player, the first listed of those
+                int most = -1;
+                for (const CoopRoom& r : rooms)
+                    if (r.same && r.players < r.max && r.players > most) { most = r.players; pick = r.code; }
+                if (pick.empty() && Now() - looking_since > 8) {
+                    looking_since = 0;
+                    note = "No public rooms right now: host one, or try again.";
+                    note_bad = true;
+                    changed = true;
+                    std::fprintf(stderr, "coop: no open game to join\n");
+                }
+                if (!pick.empty()) looking_since = 0;
+            }
+        }
+        if (!pick.empty()) {
+            std::fprintf(stderr, "coop: joining an open game\n");
+            coop_menu_join(pick);
+        }
     }
     if (fetch && coop_net_linked()) {
         if (Now() - asked > 8) { asked = Now(); coop_net_say(std::string(1, static_cast<char>(SaveRequest))); }
         std::string message;
         while (coop_net_hear(message, true)) {
             if (message.empty() || static_cast<unsigned char>(message[0]) != SaveFiles) continue;
+            const std::string token = NewToken();
+            coop_net_coming_back(token);   // (the host keeps the place for the game started now)
             coop_net_close();   // (the game links again)
+            SetEnv("MSR_COOP_TOKEN", token);
             const std::lock_guard<std::mutex> guard(lock);
             const std::string folder = Text(user / "coop-save");
             int file = 0;
@@ -268,11 +382,13 @@ bool coop_menu_tick() {
     start = false;
     SetEnv("MSR_COOP", link.host ? "host" : "join");
     SetEnv("MSR_COOP_CODE", link.host ? "" : link.code);
+    SetEnv("MSR_COOP_PUBLIC", link.host && link.listed ? "1" : "");
+    SetEnv("MSR_COOP_NAME", link.host ? link.name : "");
     return true;
 }
 
 void coop_menu_started() {
-    for (const char* name : {"MSR_COOP", "MSR_COOP_CODE", "MSR_COOP_FILE"}) SetEnv(name, "");
+    for (const char* variable : {"MSR_COOP", "MSR_COOP_CODE", "MSR_COOP_FILE", "MSR_COOP_TOKEN", "MSR_COOP_PUBLIC", "MSR_COOP_NAME"}) SetEnv(variable, "");
     const std::lock_guard<std::mutex> guard(lock);
     if (!link.host) { SetEnv("PWR_SAVE_DIR", ""); SetEnv("RECOMP_SAVES_OFF", ""); }
     link = CoopLink{};

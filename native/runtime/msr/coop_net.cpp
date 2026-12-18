@@ -13,6 +13,13 @@
 // Two channels: "ctrl", reliable and in order, carries the messages (coop_net_say; a long one in parts) and a word each
 // second that shows the partner is still there; "play", unordered and never sent again, what shows each player
 // (coop_net_send). A new connection is a new partner: what was on its way to the one before is dropped.
+//
+// Open games: a host may list its game (CoopLink::listed, with a name) in the service's list of msr2ds's games, which
+// the launcher shows (coop_net_rooms). While a partner is there the room says it is full (no one else can take the
+// seat), and open again once they are gone. The one who joins from the launcher leaves after the save with a token
+// ('R'); its game, started on that save, gives it back on connecting ('H'), and for ten minutes the host takes no other
+// partner (one who cannot show it is told so, 'X', and stops trying): a stranger from the list cannot take the place
+// of the partner whose game is starting.
 // The log names no address and shows two characters of a room code.
 // Tests: PWR_COOP_LAG=<ms>[:<loss %>] what this side sends goes that much later, and that share of the "play" datagrams
 // is lost; PWR_COOP_SERVICE=<wss url> another room service; PWR_COOP_CODE_FILE=<path> the host writes its code there.
@@ -46,7 +53,7 @@ constexpr double Silent = 6;          // seconds without a word: the partner is 
 constexpr double KeepAlive = 1;
 constexpr double Attempt = 30;        // to connect, once the seat is taken
 constexpr std::size_t PartSize = 16000, LongestMessage = 8u << 20;
-enum : char { Whole = 'M', Part = 'P', Last = 'E', Alive = 'K', Bye = 'B' };   // the first byte of what goes on "ctrl"
+enum : char { Whole = 'M', Part = 'P', Last = 'E', Alive = 'K', Bye = 'B', Hello = 'H', Reserve = 'R', Refused = 'X' };   // on "ctrl"
 
 double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
@@ -55,6 +62,14 @@ enum class Phase { Off, Opening, Waiting, Looking, Connecting, Linked, Failed };
 std::mutex lock;   // all below
 std::thread* runner = nullptr;   // (a pointer: a program that ends without closing the link is no error)
 std::atomic<bool> stopping{false};
+// the list of open games (the launcher, while it shows them)
+int lobby = 0;
+bool lobby_open = false;
+double lobby_made = -100, lobby_asked = 0, rooms_wanted = -100;
+std::vector<CoopRoom> rooms;
+// hosting: the place kept for a partner whose game is starting, and the hello due from a new one
+std::string reserved_token;
+double reserved_until = 0, hello_due = 0;
 CoopLink how;
 Phase phase = Phase::Off;
 std::string trouble;               // the latest, for the status
@@ -224,15 +239,26 @@ void TryAgain(const std::string& why, double after) {   // joining: the next loo
     phase = Phase::Looking;
     join_at = Now() + after;
 }
+void RoomState(bool full);
 void Gone(const char* why) {
     std::fprintf(stderr, "coop: the partner is gone (%s)\n", why);
     ClosePc();
     seat = 0;
-    if (how.host) { phase = created ? Phase::Waiting : Phase::Opening; trouble.clear(); }
+    hello_due = 0;
+    if (how.host) { phase = created ? Phase::Waiting : Phase::Opening; trouble.clear(); RoomState(false); }
     else TryAgain("", 2);   // (their game may be back: a lost connection, a restart)
+}
+void Refuse(const char* why) {   // hosting: a partner who is not the one the place is kept for
+    if (pc) nr_pc_send(pc, 0, "X", 1);
+    Gone(why);
 }
 
 // ---- the room service (under lock) ----
+void RoomState(bool full) {   // the host's room: taking a partner or not (the list shows it)
+    if (!how.host || !created || !ws || !ws_open) return;
+    const std::string message = std::string("{\"t\":\"info\",\"players\":") + (full ? "2" : "1") + ",\"open\":" + (full ? "false" : "true") + "}";
+    nr_ws_send(ws, message.c_str());
+}
 void OpenService(const std::string& path) {
     CloseService();
     ws_at = Now();
@@ -255,6 +281,7 @@ bool Connect(bool offerer) {
         return false;
     }
     ClosePc();
+    messages.clear(); services.clear(); states.clear(); assembling.clear();   // (a new partner's begin here)
     pc_at = Now();
     pc = nr_pc_new(ice.data(), static_cast<int>(ice.size()), !how.direct, offerer);
     if (!pc) { Fail("The connection could not be set up (see the log)."); return false; }
@@ -265,7 +292,8 @@ void FromService(const std::string& j) {
     std::string t;
     if (!JsonText(j, "t", t)) return;
     if (t == "hello" && how.host) {
-        const std::string create = "{\"t\":\"create\",\"scene\":0,\"max\":2,\"name\":\"Player\",\"public\":false,\"info\":\"" + RoomInfo() + "\"}";
+        const std::string create = "{\"t\":\"create\",\"scene\":0,\"max\":2,\"name\":\"" + JsonEscape(how.name.empty() ? "Player" : how.name) +
+                                   "\",\"public\":" + (how.listed ? "true" : "false") + ",\"info\":\"" + RoomInfo() + "\"}";
         nr_ws_send(ws, create.c_str());
     } else if (t == "created" && how.host) {
         JsonText(j, "code", code);
@@ -274,8 +302,8 @@ void FromService(const std::string& j) {
         relay_ok = JsonTrue(j, "relay");
         created = true;
         if (phase == Phase::Opening) phase = Phase::Waiting;
-        std::fprintf(stderr, "coop: game %s open on the room service (%.0f ms); relay %s\n", Code2().c_str(), 1000 * (Now() - ws_at),
-                     relay_ok ? "ready" : "not available");
+        std::fprintf(stderr, "coop: game %s open on the room service (%.0f ms)%s; relay %s\n", Code2().c_str(), 1000 * (Now() - ws_at),
+                     how.listed ? ", in the list of open games" : "", relay_ok ? "ready" : "not available");
         if (!relay_ok && !how.direct) { Fail("The private relay is not available right now: try again later."); return; }
         if (const char* path = std::getenv("PWR_COOP_CODE_FILE")) {   // (tests: the one joining reads it)
             if (std::FILE* f = std::fopen(path, "wb")) { std::fprintf(f, "%s\n", code.c_str()); std::fclose(f); }
@@ -283,6 +311,7 @@ void FromService(const std::string& j) {
     } else if (t == "resumed") {
         std::fprintf(stderr, "coop: back on the room service\n");
         lost_at = 0;
+        RoomState(up);
     } else if (t == "member" && how.host) {
         const int id = static_cast<int>(JsonNumber(j, "id", 0));
         if (up && Now() - heard > Silent) Gone("nothing heard from them, and someone joins");
@@ -317,6 +346,7 @@ void FromService(const std::string& j) {
             else CloseService();   // (the game goes on; no one new can join)
         } else if (!up) {
             if (!ever_linked && (why == "no-room" || why == "update")) Fail(ServiceWhy(why));
+            else if (t == "error" && why == "closed") TryAgain("That game is not taking a partner right now.", 5);   // (one is in it)
             else TryAgain(ServiceWhy(why), 5);
         }
     }
@@ -348,6 +378,17 @@ void FromPartnerCtrl(const std::uint8_t* data, int size) {
         assembling.clear();
     } else {
         if (kind == Bye) Gone("their game ended");
+        else if (kind == Reserve && how.host) {   // the partner's launcher goes, and their game is to come
+            reserved_token = bytes;
+            reserved_until = Now() + 600;
+            std::fprintf(stderr, "coop: the place is kept for the partner's game\n");
+        } else if (kind == Hello && how.host) {
+            hello_due = 0;
+            if (Now() < reserved_until) {
+                if (bytes == reserved_token) { reserved_until = 0; std::fprintf(stderr, "coop: the partner's game took its place\n"); }
+                else Refuse("not the partner the place is kept for");
+            }
+        } else if (kind == Refused && !how.host) Fail("That game keeps its place for another player: try again later.");
         return;
     }
     if (message.empty()) return;
@@ -364,7 +405,41 @@ void FromPartnerPlay(const std::uint8_t* data, int size) {
     states.emplace_back(reinterpret_cast<const char*>(data), static_cast<std::size_t>(size));
     while (states.size() > 64) states.pop_front();
 }
+// The list of open games: {t: "rooms", rooms: [{code, name, players, max, info}, ...]}
+void TakeRooms(const std::string& j) {
+    std::vector<CoopRoom> found;
+    std::size_t at = j.find("\"rooms\":[");
+    if (at == std::string::npos) return;
+    bool quoted = false;
+    std::size_t open = std::string::npos;
+    for (at += 9; at < j.size() && found.size() < 50; ++at) {
+        const char c = j[at];
+        if (quoted) { if (c == '\\') ++at; else if (c == '"') quoted = false; continue; }
+        if (c == '"') quoted = true;
+        else if (c == '{') open = at;
+        else if (c == '}' && open != std::string::npos) {
+            const std::string object = j.substr(open, at - open + 1);
+            CoopRoom room;
+            std::string info;
+            JsonText(object, "code", room.code);
+            JsonText(object, "name", room.name);
+            JsonText(object, "info", info);
+            room.players = static_cast<int>(JsonNumber(object, "players", 1));
+            room.max = static_cast<int>(JsonNumber(object, "max", 2));
+            room.same = info == RoomInfo();
+            if (!room.code.empty()) found.push_back(room);
+            open = std::string::npos;
+        } else if (c == ']') break;
+    }
+    rooms = std::move(found);
+}
 void Event(const NrEvent& e) {
+    if (lobby && e.id == lobby && (e.kind == NR_WS_OPEN || e.kind == NR_WS_TEXT || e.kind == NR_WS_CLOSED)) {
+        if (e.kind == NR_WS_OPEN) { lobby_open = true; lobby_asked = 0; }
+        else if (e.kind == NR_WS_TEXT && e.text) TakeRooms(e.text);
+        else { lobby = 0; lobby_open = false; }
+        return;
+    }
     switch (e.kind) {
     case NR_WS_OPEN: if (e.id == ws) ws_open = true; break;
     case NR_WS_TEXT: if (e.id == ws && e.text) FromService(e.text); break;
@@ -387,7 +462,6 @@ void Event(const NrEvent& e) {
             phase = Phase::Linked;
             heard = kept = stats_at = Now();
             ++partners;
-            messages.clear(); services.clear(); states.clear(); assembling.clear();
             states_in = states_out = states_missed = last_number = 0;
             trouble.clear();
             char route[16];
@@ -395,12 +469,18 @@ void Event(const NrEvent& e) {
             nr_pc_route(pc, route, sizeof route, &rtt);
             std::fprintf(stderr, "coop: linked with a partner (connected in %.0f ms, %s)\n", 1000 * (heard - pc_at),
                          !std::strcmp(route, "relay") ? "through the private relay" : route[0] ? "directly" : "?");
-            if (!how.host) CloseService();   // (the service's part is done: the seat is free again)
+            if (!how.host) {
+                nr_pc_send(pc, 0, (std::string(1, Hello) + how.token).data(), static_cast<int>(how.token.size() + 1));   // (first of all)
+                CloseService();   // (the service's part is done: the seat is free again)
+            } else {
+                RoomState(true);
+                if (heard < reserved_until) hello_due = heard + 10;
+            }
         }
         break;
     case NR_CH_CLOSED: if (pc && e.id == pc && e.value == 0 && up) Gone("the connection closed"); break;
     case NR_CH_MSG:
-        if (!pc || e.id != pc || !e.data || e.len < 1 || !up) break;
+        if (!pc || e.id != pc || !e.data || e.len < 1) break;   // (also before both channels are open: a hello may come first)
         heard = Now();
         if (e.value == 1) FromPartnerPlay(e.data, e.len);
         else FromPartnerCtrl(e.data, e.len);
@@ -414,9 +494,22 @@ void Tick() {   // under lock, every few ms
         if (pc && up) nr_pc_send(pc, late.front().channel, late.front().data.data(), static_cast<int>(late.front().data.size()));
         late.pop_front();
     }
+    if (now - rooms_wanted < 3) {   // the list of open games, while the launcher shows it
+        if (!lobby && now - lobby_made > 5) {
+            lobby_made = now;
+            lobby_open = false;
+            lobby = nr_ws_open((service + "/v1/lobby?game=" + GameId + "&proto=" + std::to_string(Proto)).c_str());
+        }
+        if (lobby && lobby_open && now - lobby_asked > 4) { lobby_asked = now; nr_ws_send(lobby, "{\"t\":\"list\"}"); }
+    } else if (lobby) {
+        nr_ws_close(lobby);
+        lobby = 0;
+        lobby_open = false;
+    }
     if (phase == Phase::Off || phase == Phase::Failed) return;
     if (up) {
         if (now - heard > Silent) { Gone("nothing heard from them"); return; }
+        if (hello_due && now > hello_due) { Refuse("no word from them on connecting"); return; }
         if (now - kept >= KeepAlive) { kept = now; Put(0, std::string(1, Alive)); }
         if (now - stats_at >= 30) {
             char route[16];
@@ -482,9 +575,41 @@ void Run() {
     }
 }
 
+// The thread runs from the first use (a link, or the list of open games) to the program's end
+void EnsureThread() {
+    if (runner) return;
+    static const bool ends = [] {
+        return std::atexit([] {
+                   stopping = true;
+                   if (runner) { runner->join(); delete runner; runner = nullptr; }
+                   nr_shutdown();   // (the library's threads stop before it is torn down)
+               }) == 0;
+    }();
+    (void)ends;
+    stopping = false;
+    runner = new std::thread(Run);
+}
+
 }   // namespace
 
 bool coop_net_available() { return nr_available(); }
+
+std::vector<CoopRoom> coop_net_rooms() {
+    if (!nr_available()) return {};
+    const std::lock_guard<std::mutex> guard(lock);
+    if (service.empty()) {
+        const char* other = std::getenv("PWR_COOP_SERVICE");
+        service = other && *other ? other : ServiceDefault;
+    }
+    rooms_wanted = Now();
+    EnsureThread();
+    return rooms;
+}
+
+void coop_net_coming_back(const std::string& token) {
+    const std::lock_guard<std::mutex> guard(lock);
+    if (up && !how.host) Put(0, std::string(1, Reserve) + token);
+}
 
 std::string coop_net_clean_code(const std::string& typed) {
     std::string out;
@@ -502,8 +627,6 @@ bool coop_net_open(const CoopLink& link) {
     if (!nr_available()) { std::fprintf(stderr, "coop: online co-op is not in this build (no tools/build_netdeps.sh libraries)\n"); return false; }
     const std::string joining = link.host ? "" : coop_net_clean_code(link.code);
     if (!link.host && joining.empty()) { std::fprintf(stderr, "coop: that is no join code\n"); return false; }
-    static const bool ends = [] { return std::atexit([] { nr_shutdown(); }) == 0; }();   // (the library's threads stop before it is torn down)
-    (void)ends;
     const std::lock_guard<std::mutex> guard(lock);
     how = link;
     if (const char* d = std::getenv("MSR_COOP_DIRECT"); d && *d == '1') how.direct = true;
@@ -520,6 +643,7 @@ bool coop_net_open(const CoopLink& link) {
     created = ever_linked = false;
     lost_at = retry_at = join_at = 0;
     seat = 0;
+    reserved_until = hello_due = 0;
     ClosePc();
     messages.clear(); services.clear(); states.clear(); assembling.clear();
     if (link.host) {
@@ -531,8 +655,7 @@ bool coop_net_open(const CoopLink& link) {
     }
     std::fprintf(stderr, "coop: %s%s%s\n", link.host ? "hosting: opening a game on the room service" : ("joining game " + Code2()).c_str(),
                  how.direct ? ", a direct connection allowed" : "", lag_ms ? " (test: what goes from here is late)" : "");
-    stopping = false;
-    runner = new std::thread(Run);
+    EnsureThread();
     return true;
 }
 
@@ -540,7 +663,7 @@ void coop_net_close() {
     bool linked;
     {
         const std::lock_guard<std::mutex> guard(lock);
-        if (phase == Phase::Off && !runner) return;
+        if (phase == Phase::Off) return;
         linked = up;
         if (linked) Put(0, std::string(1, Bye));
     }
@@ -553,11 +676,11 @@ void coop_net_close() {
             if (late.empty() && Now() > until - 0.5) break;
         }
     }
-    stopping = true;
-    if (runner) { runner->join(); delete runner; runner = nullptr; }
     const std::lock_guard<std::mutex> guard(lock);
     ClosePc();
     CloseService();
+    late.clear();
+    reserved_until = hello_due = 0;
     phase = Phase::Off;
     created = false;
     code.clear();
@@ -576,7 +699,7 @@ unsigned coop_net_partner() {
 
 std::string coop_net_code() {
     const std::lock_guard<std::mutex> guard(lock);
-    return how.host && !created ? std::string() : code;
+    return how.host && created ? code : std::string();
 }
 
 bool coop_net_failed() {
@@ -601,7 +724,9 @@ std::string coop_net_status() {
     case Phase::Opening: return "Opening your game to a partner...";
     default: break;
     }
-    if (how.host) return phase == Phase::Connecting ? "Your partner is connecting..." : "Waiting for your partner";
+    if (how.host) return phase == Phase::Connecting ? "Your partner is connecting..."
+                         : Now() < reserved_until ? "Waiting for your partner's game to start"
+                                                  : "Waiting for your partner";
     if (!trouble.empty()) return trouble + " Trying again...";
     return phase == Phase::Connecting ? "Connecting to your partner's game..." : "Looking for your partner's game...";
 }

@@ -512,9 +512,11 @@ Metroids, DNA, doors and the levels' events. Each player has their own energy an
 both games, and a Metroid that dies in one dies in the other.
 
 **To host:** open the **CO-OP** tab, in the launcher or in the game's menu, and choose **Host a game**. Your game shows a
-six-character join code; give it only to the person you want in your game. Your partner joins the file you play.
+six-character join code; give it only to the person you want in your game. Your partner joins the file you play. Turn on
+**Open to anyone** to list your game, under the name you choose, in every msr2ds launcher's **Open games**.
 
-**To join:** type the code on the launcher's **CO-OP** tab and choose **Join**. The game starts with a copy of your partner's
+**To join:** type the code on the launcher's **CO-OP** tab and choose **Join**, pick a game under **Open games**, or choose
+**Join any public room**. The game starts with a copy of your partner's
 save, kept in `user/coop-save`, so your own saves stay as they are. Open the file your partner plays, and you start at their
 last checkpoint.
 

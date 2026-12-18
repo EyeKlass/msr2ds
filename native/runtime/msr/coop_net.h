@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <vector>
 
 constexpr char CoopMagic[5] = "MSCO";
 constexpr std::uint8_t CoopVersion = 5;   // both players need the same: raised with any change to what they send each other
@@ -52,6 +53,15 @@ struct CoopLink {
     bool host = false;
     std::string code;      // joining: the host's room code (coop_net_clean_code); hosting: none, the service gives one
     bool direct = false;   // a direct connection where one works (faster on one network), else only through the relay
+    bool listed = false;   // hosting: in the list of open games, under `name`; anyone with msr2ds can join
+    std::string name;
+    std::string token;     // joining from the game: what the launcher left with (coop_net_coming_back)
+};
+// A game in the list of open games
+struct CoopRoom {
+    std::string code, name;
+    int players = 1, max = 2;
+    bool same = true;      // the same co-op as this one's: another version of msr2ds cannot join
 };
 
 // The link runs on a thread of its own, so a game that is loading or paused does not lose its partner. All of these
@@ -62,9 +72,12 @@ bool coop_net_open(const CoopLink& link);
 void coop_net_close();                     // tells the partner, after what is on its way to them
 bool coop_net_linked();                    // a partner is there (heard in the last seconds)
 unsigned coop_net_partner();               // counts the partners so far: a new number is another one, or its game started anew
-std::string coop_net_code();               // the room's code: hosting, once the service gave it
+std::string coop_net_code();               // hosting: the room's code, once the service gave it (else empty)
 std::string coop_net_status();             // in words, for the menu
 bool coop_net_failed();                    // it stopped trying (the status says why): a wrong code, another version...
+std::vector<CoopRoom> coop_net_rooms();    // the open games (the list keeps coming while this is asked, every few seconds)
+void coop_net_coming_back(const std::string& token);   // joining from the launcher, leaving: the host keeps the place for
+                                                       // the game started with `token` (CoopLink::token)
 // What this player shows: only the newest matters, may get lost
 void coop_net_send(const void* data, int size);
 int coop_net_receive(void* data, int size);   // the next datagram from the partner: its size, 0 for none
