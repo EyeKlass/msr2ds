@@ -511,7 +511,8 @@ static void *watchdog(void *arg) {
             fprintf(stderr, "watchdog: %s has been %s for %.0f s%s\n", stage_name[i], w, t - since, times[i] > 1 ? " (still)" : "");
             stages_print();
             fflush(stderr);   /* (before the reports: they read the game's state as it is) */
-            if (g_booted && times[i] == 1) { k_hang_report(); gsp_hang_report(); }
+            extern int pica_vk_preloading(void);   /* (the saved shaders built again: slow, not stuck) */
+            if (g_booted && times[i] == 1 && !pica_vk_preloading()) { k_hang_report(); gsp_hang_report(); }
             fflush(stderr);
         }
     }
