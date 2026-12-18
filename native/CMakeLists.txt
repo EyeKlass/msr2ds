@@ -16,8 +16,10 @@ set(MSR_DISCORD_INVITE "https://discord.gg/u5SzfU66ZJ" CACHE STRING "The project
 # player signs in to (GitHub's device sign-in; it opens issues on MSR_UPDATE_REPO and makes the log's gist). Empty: the
 # REPORT tab opens the repository's bug report form instead.
 set(MSR_REPORT_CLIENT_ID "Iv23li7RlomfomIysbBr" CACHE STRING "GitHub App client ID for the launcher's bug reports (empty: the web form)")
-# The connection server the CO-OP tab starts with (runtime/msr/coop_menu.cpp; tools/coop-server), "name" or "name:port"
-set(MSR_COOP_SERVER "" CACHE STRING "Connection server for online co-op (empty: players enter one, or play by address)")
+# Online co-op's link (runtime/msr/coop_net.cpp, runtime/netrelay.cpp): libdatachannel over Mbed TLS, static, built by
+# tools/build_netdeps.sh into MSR_NETDEPS. Without them the program still builds: online co-op is left out (the CO-OP tab
+# says so).
+set(MSR_NETDEPS "" CACHE STRING "tools/build_netdeps.sh's prefix: online co-op (empty: left out)")
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 20)
 if(NOT CMAKE_BUILD_TYPE)
@@ -190,7 +192,7 @@ set(MSR_NATIVE_SOURCES
   runtime/dsp.c runtime/pica_sw.c runtime/input.c runtime/pica_vk.c runtime/pica_vsgen.c runtime/runtime.c
   runtime/stubs.c runtime/interp.c runtime/interp_full.c runtime/dispatch.cpp runtime/state.c runtime/state_saves.cpp runtime/vk_push.c runtime/vk_rp.c runtime/vk_diag.c runtime/tex_budget.c
   runtime/log.c runtime/release.c runtime/soc.c
-  runtime/msr/settings.cpp runtime/msr/patches.cpp runtime/msr/compositor.cpp runtime/msr/cheats.cpp runtime/msr/coop.cpp runtime/msr/coop_game.cpp runtime/msr/coop_partner.cpp runtime/msr/coop_progress.cpp runtime/msr/coop_fight.cpp runtime/msr/coop_net.cpp runtime/msr/coop_crypto.cpp runtime/msr/coop_menu.cpp runtime/msr/gui_assets.cpp runtime/msr/gui_tree.cpp runtime/msr/camera_fov.cpp runtime/msr/room_fog.cpp runtime/msr/draw_lists.cpp runtime/msr/minimap.cpp runtime/msr/glyphs.cpp
+  runtime/msr/settings.cpp runtime/msr/patches.cpp runtime/msr/compositor.cpp runtime/msr/cheats.cpp runtime/msr/coop.cpp runtime/msr/coop_game.cpp runtime/msr/coop_partner.cpp runtime/msr/coop_progress.cpp runtime/msr/coop_fight.cpp runtime/msr/coop_net.cpp runtime/netrelay.cpp runtime/msr/coop_menu.cpp runtime/msr/gui_assets.cpp runtime/msr/gui_tree.cpp runtime/msr/camera_fov.cpp runtime/msr/room_fog.cpp runtime/msr/draw_lists.cpp runtime/msr/minimap.cpp runtime/msr/glyphs.cpp
   runtime/msr/textures.cpp runtime/msr/touch_controls.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../src/common/cityhash.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../src/msr/touch_nav.cpp
   runtime/msr/ini.cpp runtime/msr/user_move.cpp runtime/msr/mods.cpp runtime/msr/patch.cpp runtime/msr/layered_fs.cpp runtime/msr/overlay_host.cpp
@@ -272,7 +274,7 @@ target_include_directories(msr-native PRIVATE runtime/msr/compat runtime ${SHO} 
 target_include_directories(msr-native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../externals/audio-decoders)
 set_source_files_properties(runtime/msr/music_decoders.c PROPERTIES COMPILE_OPTIONS "-w")
 target_compile_definitions(msr-native PRIVATE _FILE_OFFSET_BITS=64 MSR_AOT_RUNTIME_SHA256="${MSR_AOT_RUNTIME_SHA256}" MSR_NATIVE
-                           MSR_NATIVE_VERSION="${MSR_NATIVE_VERSION}" MSR_COOP_SERVER="${MSR_COOP_SERVER}" MSR_UPDATE_REPO="${MSR_UPDATE_REPO}")
+                           MSR_NATIVE_VERSION="${MSR_NATIVE_VERSION}" MSR_UPDATE_REPO="${MSR_UPDATE_REPO}")
 # Only the two files that use them, so changing an ID rebuilds those two and not the whole game
 set_source_files_properties(runtime/msr/launcher.cpp runtime/msr/discord.cpp PROPERTIES COMPILE_DEFINITIONS
                             "MSR_DISCORD_APP_ID=\"${MSR_DISCORD_APP_ID}\";MSR_DISCORD_INVITE=\"${MSR_DISCORD_INVITE}\";MSR_REPORT_CLIENT_ID=\"${MSR_REPORT_CLIENT_ID}\"")
@@ -303,6 +305,20 @@ if (MSR_OPENGL)   # its loader opens the system's OpenGL library itself
     target_compile_definitions(msr-native PRIVATE MSR_OPENGL)
 endif()
 target_link_libraries(msr-native PRIVATE msr_native_imgui)
+get_filename_component(MSR_NETDEPS "${MSR_NETDEPS}" ABSOLUTE BASE_DIR "${CMAKE_SOURCE_DIR}/..")   # (a relative one: from the repository)
+if(MSR_NETDEPS AND EXISTS "${MSR_NETDEPS}/lib/libdatachannel.a")
+  set_source_files_properties(runtime/netrelay.cpp PROPERTIES COMPILE_DEFINITIONS "NET_WEBRTC;RTC_STATIC"
+                              INCLUDE_DIRECTORIES "${MSR_NETDEPS}/include")
+  set(MSR_NET_LIBS ${MSR_NETDEPS}/lib/libdatachannel.a ${MSR_NETDEPS}/lib/libjuice.a ${MSR_NETDEPS}/lib/libusrsctp.a
+                   ${MSR_NETDEPS}/lib/libmbedtls.a ${MSR_NETDEPS}/lib/libmbedx509.a ${MSR_NETDEPS}/lib/libmbedcrypto.a)
+  if(WIN32)
+    list(APPEND MSR_NET_LIBS ws2_32 iphlpapi bcrypt crypt32)
+  endif()
+  target_link_libraries(msr-native PRIVATE ${MSR_NET_LIBS})
+  message(STATUS "online co-op: yes (${MSR_NETDEPS})")
+else()
+  message(STATUS "online co-op: no (no MSR_NETDEPS: tools/build_netdeps.sh)")
+endif()
 target_compile_options(msr-native PRIVATE $<$<COMPILE_LANGUAGE:C>:-Wno-unused-result>)
 target_link_libraries(msr-native PRIVATE Threads::Threads ${MSR_VULKAN_LIB} SDL3::SDL3 m ${CMAKE_DL_LIBS})
 # zstd's decoder, for compressed game files (.zcci, .zcxi: runtime/dump.c): built statically from a zstd source folder

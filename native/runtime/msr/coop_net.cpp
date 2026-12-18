@@ -1,476 +1,572 @@
-// The co-op link (coop_net.h): one UDP socket, two players, on a thread of its own.
+// The co-op link (coop_net.h): the gminustwo ports' room service and a WebRTC connection (netrelay.cpp), on a thread of
+// its own.
 //
-// The way to the other: with a connection server both tell it they are there (Here); its answer names the other's address,
-// as the internet sees it and in its own network, and both send to both, which opens the way through most routers. Until
-// something comes that way, and whenever it stops, the datagrams go through the server as well. Without a server the
-// joining player sends to the host's address. Every datagram is sealed (coop_crypto.h): what does not open with the key
-// made from the join code is dropped unread, so only someone with the code can be the partner.
+// Finding each other: the host opens a room on the room service (a Cloudflare Worker, wss://relay.gminustwo.workers.dev,
+// shared with 3D New Land and 3DWorldRecomp; its code is in 3DWorldRecomp's service/relay), which gives it a
+// six-character code. The host's game keeps its room while it hosts, so a partner can join, leave and join again: their
+// launcher first, for the save, then their game, and again after a restart or a lost connection. The one who joins looks
+// the code up, takes the seat and makes the offer; the two pass WebRTC's few messages through the service, then the
+// joining side lets its socket go (the host's stays: it is the room). Play never passes through the service: the
+// connection is encrypted end to end (DTLS) and goes through Cloudflare's TURN relay, so neither player learns the
+// other's address; or directly where one works, with CoopLink::direct (MSR_COOP_DIRECT=1).
 //
-// The messages go as one stream of bytes, each message with its length before it, in pieces. A piece carries how far its
-// sender has the other's stream; what is not confirmed in time is sent again from there. Each side draws a session number
-// when it opens the link: a new number is a partner whose game was started anew, and both streams begin again (only once
-// the old one is gone: nothing sent again by a stranger can break a link).
+// Two channels: "ctrl", reliable and in order, carries the messages (coop_net_say; a long one in parts) and a word each
+// second that shows the partner is still there; "play", unordered and never sent again, what shows each player
+// (coop_net_send). A new connection is a new partner: what was on its way to the one before is dropped.
+// The log names no address and shows two characters of a room code.
+// Tests: PWR_COOP_LAG=<ms>[:<loss %>] what this side sends goes that much later, and that share of the "play" datagrams
+// is lost; PWR_COOP_SERVICE=<wss url> another room service; PWR_COOP_CODE_FILE=<path> the host writes its code there.
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <map>
 #include <mutex>
 #include <random>
 #include <thread>
 #include <vector>
 #ifdef _WIN32
 #include <winsock2.h>
-#include <ws2tcpip.h>
-using HostSock = SOCKET;
-static const HostSock NoSock = INVALID_SOCKET;
-#define host_close closesocket
-#define host_poll WSAPoll
 #else
-#include <arpa/inet.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
-using HostSock = int;
-static const HostSock NoSock = -1;
-#define host_close close
-#define host_poll poll
+#include <sys/select.h>
 #endif
-#include <cstdlib>
-#include "coop_crypto.h"
+#include "../netrelay.h"
 #include "coop_net.h"
 
 namespace {
 
-constexpr double Silent = 6;          // seconds without a datagram: the partner is gone
-constexpr double KeepAlive = 0.1;     // a piece at least this often
-constexpr double Again = 0.2;         // not confirmed for this long: sent again
-constexpr std::size_t PieceSize = 1000, Window = 32 * PieceSize;   // a piece; what may be on its way
-constexpr std::size_t LongestMessage = 8u << 20;
+constexpr const char* ServiceDefault = "wss://relay.gminustwo.workers.dev";
+constexpr const char* GameId = "00040000001bb200";   // the room service's name for msr2ds (the USA release's program; every release)
+constexpr int Proto = 1;
+constexpr const char* CodeChars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";   // the service's (no I, L, O, 0, 1)
+constexpr std::size_t CodeLength = 6;
+constexpr double Silent = 6;          // seconds without a word: the partner is gone
+constexpr double KeepAlive = 1;
+constexpr double Attempt = 30;        // to connect, once the seat is taken
+constexpr std::size_t PartSize = 16000, LongestMessage = 8u << 20;
+enum : char { Whole = 'M', Part = 'P', Last = 'E', Alive = 'K', Bye = 'B' };   // the first byte of what goes on "ctrl"
 
 double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
-std::mutex lock;   // all below but the socket's reading
-HostSock sock = NoSock;
+enum class Phase { Off, Opening, Waiting, Looking, Connecting, Linked, Failed };
+
+std::mutex lock;   // all below
 std::thread* runner = nullptr;   // (a pointer: a program that ends without closing the link is no error)
 std::atomic<bool> stopping{false};
 CoopLink how;
-CoopSecret secret;
-std::array<std::uint8_t, CoopNonceSize> nonce{};   // 16 random bytes for this link, then a count
-bool hosting = false, force_relay = false;
-sockaddr_in peer{};               // where the partner's datagrams come from directly
-double direct_heard = -1e9, relay_heard = -1e9;
-std::vector<sockaddr_in> tries;   // where it may be
-sockaddr_in server{};
-bool have_server = false, server_full = false, partner_there = false;
-double server_heard = -1e9, server_told = -1e9, opened = 0;
-double round_trip = 0;            // ms, smoothed
-std::uint32_t seen_ms = 0;
-double seen_at = 0;
-double heard = -1e9;
-std::uint32_t session = 0, partner = 0, number = 0;   // this side's, the other's (0: not known)
+Phase phase = Phase::Off;
+std::string trouble;               // the latest, for the status
+// the room service
+std::string service;
+int ws = 0;
+bool ws_open = false;
+double ws_at = 0;
+std::string code, token;           // the room's
+bool created = false;
+double lost_at = 0, retry_at = 0;  // the host's socket dropped: trying again
+std::vector<NrIce> ice;
+bool relay_ok = false;
+double join_at = 0;                // joining: the next try
+bool ever_linked = false;
+// the connection
+int pc = 0, seat = 0;
+bool channel_open[2] = {};
+bool up = false;
+double pc_at = 0, heard = -1e9, kept = 0;
 unsigned partners = 0;
-bool told_gone = true, other_version = false;
-
-std::string out;                  // the stream still to be confirmed; its first byte is at out_from
-std::uint32_t out_from = 0, out_sent = 0;   // (offsets wrap around: only differences count)
-double out_progress = 0, piece_sent = 0;
-std::uint32_t in_next = 0;
-std::map<std::uint32_t, std::string> early;   // pieces ahead of in_next
-std::string in;                   // the stream so far, less the messages taken from it
+// what comes
+std::string assembling;            // a long message's parts so far
 std::deque<std::string> messages, services, states;
+// for the log: every 30 s while linked
+double stats_at = 0;
+unsigned states_in = 0, states_out = 0, states_missed = 0;
+std::uint32_t last_number = 0;
+// tests
+int lag_ms = 0, loss_percent = 0;
+std::mt19937 dice{0x5eed};
+struct Late { double at; int channel; std::string data; };
+std::deque<Late> late;
 
-bool Same(const sockaddr_in& a, const sockaddr_in& b) { return a.sin_addr.s_addr == b.sin_addr.s_addr && a.sin_port == b.sin_port; }
+std::string Code2() { return code.size() >= 2 ? code.substr(0, 2) + "...." : "--"; }
 
-void Put(const std::string& data, const sockaddr_in& to) {
-    sendto(sock, data.data(), static_cast<int>(data.size()), 0, reinterpret_cast<const sockaddr*>(&to), sizeof to);
-}
-bool Direct() { return Now() - direct_heard < 1.5; }
-
-std::string ToServer(char kind) {
-    std::string data = "MSCR\x01";
-    data += kind;
-    data.append(reinterpret_cast<const char*>(secret.room.data()), secret.room.size());
-    return data;
-}
-
-void Send(const void* data, int size) {
-    if (sock == NoSock) return;
-    for (int i = 0; i < 8; ++i) if (++nonce[16 + i]) break;
-    const std::string sealed = coop_seal(secret.key, nonce, data, static_cast<std::size_t>(size));
-    if (Direct()) { Put(sealed, peer); return; }
-    for (const sockaddr_in& to : tries) Put(sealed, to);
-    if (have_server && partner_there) Put(ToServer(4) + sealed, server);
-}
-
-// "name" or "name:port"
-bool Resolve(const std::string& text, int port, sockaddr_in& out) {
-    std::string name = text;
-    if (const std::size_t colon = name.rfind(':'); colon != std::string::npos) {
-        port = std::atoi(name.c_str() + colon + 1);
-        name.resize(colon);
+// ---- the service's messages: flat JSON, its own ----
+bool JsonText(const std::string& j, const char* key, std::string& out) {
+    const std::string pattern = std::string("\"") + key + "\":\"";
+    std::size_t at = j.find(pattern);
+    if (at == std::string::npos) return false;
+    out.clear();
+    for (at += pattern.size(); at < j.size() && j[at] != '"'; ++at) {
+        char c = j[at];
+        if (c == '\\' && at + 1 < j.size()) {
+            c = j[++at];
+            if (c == 'n') c = '\n';
+            else if (c == 'r') c = '\r';
+            else if (c == 't') c = '\t';
+            else if (c == 'u' && at + 4 < j.size()) { c = static_cast<char>(std::strtol(j.substr(at + 1, 4).c_str(), nullptr, 16)); at += 4; }
+        }
+        out += c;
     }
-    if (name.empty() || port <= 0 || port > 65535) return false;
-    addrinfo want{}, *found = nullptr;
-    want.ai_family = AF_INET;
-    want.ai_socktype = SOCK_DGRAM;
-    if (getaddrinfo(name.c_str(), nullptr, &want, &found) != 0 || !found) return false;
-    std::memcpy(&out, found->ai_addr, sizeof out);
-    freeaddrinfo(found);
-    out.sin_port = htons(static_cast<unsigned short>(port));
     return true;
 }
-void Try(const sockaddr_in& where) {
-    if (!where.sin_port || !where.sin_addr.s_addr || force_relay) return;
-    for (const sockaddr_in& t : tries) if (Same(t, where)) return;
-    if (tries.size() >= 8) tries.erase(tries.begin());
-    tries.push_back(where);
+long JsonNumber(const std::string& j, const char* key, long otherwise) {
+    const std::string pattern = std::string("\"") + key + "\":";
+    const std::size_t at = j.find(pattern);
+    return at == std::string::npos ? otherwise : std::strtol(j.c_str() + at + pattern.size(), nullptr, 10);
 }
-
-// This computer's address in its own network, the one that leads to the server
-sockaddr_in Own() {
-    sockaddr_in own{};
-    socklen_t length = sizeof own;
-    const HostSock s = socket(AF_INET, SOCK_DGRAM, 0);
-    if (s == NoSock) return own;
-    if (connect(s, reinterpret_cast<const sockaddr*>(&server), sizeof server) == 0) getsockname(s, reinterpret_cast<sockaddr*>(&own), &length);
-    host_close(s);
-    sockaddr_in bound{};
-    length = sizeof bound;
-    if (getsockname(sock, reinterpret_cast<sockaddr*>(&bound), &length) == 0) own.sin_port = bound.sin_port;
-    return own;
+bool JsonTrue(const std::string& j, const char* key) { return j.find(std::string("\"") + key + "\":true") != std::string::npos; }
+std::string JsonEscape(const std::string& s) {
+    std::string out;
+    for (const char ch : s) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c == '"' || c == '\\') { out += '\\'; out += ch; }
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c < 0x20) { char u[8]; std::snprintf(u, sizeof u, "\\u%04x", c); out += u; }
+        else out += ch;
+    }
+    return out;
 }
-
-CoopHeader Header(CoopKind kind, std::size_t size) {
-    CoopHeader h{};
-    std::memcpy(h.magic, CoopMagic, 4);
-    h.version = CoopVersion;
-    h.kind = kind;
-    h.size = static_cast<std::uint16_t>(size);
-    h.number = ++number;
-    h.time_ms = static_cast<std::uint32_t>(static_cast<unsigned long long>(Now() * 1000));
-    return h;
-}
-
-void SendPiece(std::uint32_t offset, const char* bytes, std::size_t size) {
-    std::string data(sizeof(CoopPiece) + size, '\0');
-    CoopPiece piece{};
-    piece.header = Header(CoopStream, data.size());
-    piece.session = session;
-    piece.partner = partner;
-    piece.offset = offset;
-    piece.have = in_next;
-    piece.seen_ms = seen_ms;
-    piece.held_ms = seen_at > 0 ? static_cast<std::uint32_t>((Now() - seen_at) * 1000) : 0;
-    std::memcpy(data.data(), &piece, sizeof piece);
-    if (size) std::memcpy(data.data() + sizeof piece, bytes, size);
-    Send(data.data(), static_cast<int>(data.size()));
-    piece_sent = Now();
-}
-
-void Restart() {   // a partner that is new, or whose game is
-    out.clear(); out_from = out_sent = 0;
-    in.clear(); in_next = 0; early.clear();
-    messages.clear(); services.clear(); states.clear();
-    ++partners;
-}
-
-void Gone(const char* how) {
-    if (!told_gone) std::fprintf(stderr, "coop: the partner is gone (%s)\n", how);
-    told_gone = true;
-    direct_heard = relay_heard = -1e9;
-}
-
-// The messages that are whole
-void TakeMessages() {
-    for (;;) {
-        std::uint32_t size = 0;
-        if (in.size() < 4) return;
-        std::memcpy(&size, in.data(), 4);
-        if (size > LongestMessage) { in.clear(); partner = 0; return; }   // not one of ours: the link begins again
-        if (in.size() < 4 + static_cast<std::size_t>(size)) return;
-        std::string message = in.substr(4, size);
-        (!message.empty() && static_cast<unsigned char>(message[0]) >= CoopService ? services : messages).push_back(std::move(message));
-        in.erase(0, 4 + static_cast<std::size_t>(size));
+// ice: [{urls: [...], username, credential}, ...]
+void TakeIce(const std::string& j) {
+    ice.clear();
+    std::size_t at = j.find("\"ice\":[");
+    if (at == std::string::npos) return;
+    at += 7;
+    while (at < j.size() && j[at] != ']' && ice.size() < 8) {
+        const std::size_t open = j.find('{', at), close = open == std::string::npos ? open : j.find('}', open);
+        if (close == std::string::npos) break;
+        const std::string object = j.substr(open, close - open + 1);
+        std::string user, pass;
+        JsonText(object, "username", user);
+        JsonText(object, "credential", pass);
+        const std::size_t urls = object.find("\"urls\":[");
+        for (std::size_t u = urls == std::string::npos ? std::string::npos : urls + 8; u != std::string::npos && ice.size() < 8;) {
+            const std::size_t a = object.find('"', u), end = object.find(']', u);
+            if (a == std::string::npos || a > end) break;
+            const std::size_t b = object.find('"', a + 1);
+            if (b == std::string::npos) break;
+            const std::string url = object.substr(a + 1, b - a - 1);
+            if ((url.rfind("stun:", 0) == 0 || url.rfind("turn:", 0) == 0) && url.size() < sizeof(NrIce::url) && user.size() < sizeof(NrIce::user) &&
+                pass.size() < sizeof(NrIce::pass)) {
+                NrIce one{};
+                std::snprintf(one.url, sizeof one.url, "%s", url.c_str());
+                std::snprintf(one.user, sizeof one.user, "%s", user.c_str());
+                std::snprintf(one.pass, sizeof one.pass, "%s", pass.c_str());
+                ice.push_back(one);
+            }
+            u = b + 1;
+        }
+        at = close + 1;
     }
 }
-
-void Piece(const char* data, int size) {
-    CoopPiece piece;
-    if (size < static_cast<int>(sizeof piece)) return;
-    std::memcpy(&piece, data, sizeof piece);
-    if (piece.session == 0) return;
-    if (piece.session != partner) {
-        partner = piece.session;
-        Restart();
-        std::fprintf(stderr, "coop: linked with a partner\n");
+// What one who joins checks before taking the seat: the same co-op on both sides (base64, as the service wants it)
+std::string RoomInfo() {
+    static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const std::string raw = "msr2ds co-op " + std::to_string(CoopVersion);
+    std::string out;
+    for (std::size_t i = 0; i < raw.size(); i += 3) {
+        const auto byte = [&](std::size_t k) { return k < raw.size() ? static_cast<std::uint32_t>(static_cast<unsigned char>(raw[k])) : 0u; };
+        const std::uint32_t v = byte(i) << 16 | byte(i + 1) << 8 | byte(i + 2);
+        out += B64[v >> 18];
+        out += B64[(v >> 12) & 63];
+        out += i + 1 < raw.size() ? B64[(v >> 6) & 63] : '=';
+        out += i + 2 < raw.size() ? B64[v & 63] : '=';
     }
-    if (piece.partner != session) { piece_sent = 0; return; }   // it does not know this side yet: told at once
-    if (piece.seen_ms) {
-        const double trip = static_cast<std::int32_t>(static_cast<std::uint32_t>(static_cast<unsigned long long>(Now() * 1000)) - piece.seen_ms - piece.held_ms);
-        if (trip >= 0 && trip < 10000) round_trip = round_trip > 0 ? round_trip + (trip - round_trip) * .1 : trip;
-    }
-    const std::uint32_t confirmed = piece.have - out_from;
-    if (confirmed && confirmed <= out.size()) {
-        out.erase(0, confirmed);
-        out_from = piece.have;
-        if (static_cast<std::int32_t>(out_sent - out_from) < 0) out_sent = out_from;
-        out_progress = Now();
-    }
-    if (size == static_cast<int>(sizeof piece)) return;
-    const std::int32_t ahead = static_cast<std::int32_t>(piece.offset - in_next);
-    if (ahead >= 0 && ahead < static_cast<std::int32_t>(2 * Window) && early.size() < 128)
-        early.emplace(piece.offset, std::string(data + sizeof piece, data + size));
-    bool more = false;
-    for (auto it = early.begin(); it != early.end();) {
-        const std::int32_t from = static_cast<std::int32_t>(it->first - in_next);
-        if (from == 0) { in += it->second; in_next += static_cast<std::uint32_t>(it->second.size()); early.erase(it); it = early.begin(); more = true; }
-        else if (from < 0) it = early.erase(it);
-        else ++it;
-    }
-    if (more) TakeMessages();
-    piece_sent = std::min(piece_sent, Now() - KeepAlive + .005);   // confirmed soon
+    return out;
+}
+std::string ServiceWhy(const std::string& why) {
+    if (why == "no-room") return "There is no open game with that code: check it with your partner.";
+    if (why == "full") return "Two players are already in that game.";
+    if (why == "closed") return "Your partner's game is no longer open.";
+    if (why == "update") return "This version of msr2ds is too old for the room service: update it.";
+    if (why == "busy" || why == "limit" || why == "capacity") return "The room service is busy: try again in a minute.";
+    return "The room service cannot open a game now: try again later.";
 }
 
-void FromServer(const char* data, int size) {
-    server_heard = Now();
-    if (data[5] != 2 || size < 25) return;
-    server_full = data[12] == 2;
-    partner_there = data[12] == 1;
-    if (!partner_there) return;
-    sockaddr_in where{};
-    where.sin_family = AF_INET;
-    for (const int at : {13, 19}) {
-        std::memcpy(&where.sin_addr.s_addr, data + at, 4);
-        std::memcpy(&where.sin_port, data + at + 4, 2);
-        Try(where);
-    }
+// ---- sending (under lock) ----
+void Put(int channel, const std::string& data) {
+    if (!up || !pc) return;
+    if (lag_ms > 0) { late.push_back({Now() + lag_ms / 1000.0, channel, data}); return; }
+    nr_pc_send(pc, channel, data.data(), static_cast<int>(data.size()));
 }
 
-// A datagram of the partner's, opened
-void FromPartner(const std::string& data) {
-    CoopHeader h;
-    if (data.size() < sizeof h) return;
-    std::memcpy(&h, data.data(), sizeof h);
-    if (std::memcmp(h.magic, CoopMagic, 4) != 0 || h.size != data.size()) return;
-    if (h.version != CoopVersion) { other_version = true; return; }
-    other_version = false;
-    if (h.kind == CoopStream) {
-        CoopPiece piece;
-        if (data.size() < sizeof piece) return;
-        std::memcpy(&piece, data.data(), sizeof piece);
-        if (piece.session == session || !piece.session) return;   // (this side's own, come back)
-        if (piece.session != partner) {
-            if (partner && !told_gone) return;   // still linked with the one before
-        } else if (told_gone) std::fprintf(stderr, "coop: the partner is back\n");
-        heard = Now();
-        seen_ms = h.time_ms;
-        seen_at = heard;
-        Piece(data.data(), static_cast<int>(data.size()));
-        told_gone = false;
+// ---- the end of a link, or of an attempt (under lock) ----
+void ClosePc() {
+    if (pc) nr_pc_close(pc);
+    pc = 0;
+    up = false;
+    channel_open[0] = channel_open[1] = false;
+    late.clear();
+}
+void CloseService() {
+    if (ws) {
+        if (how.host && created && ws_open) nr_ws_send(ws, "{\"t\":\"close\"}");
+        nr_ws_close(ws);
+    }
+    ws = 0;
+    ws_open = false;
+}
+void Fail(const std::string& why) {
+    std::fprintf(stderr, "coop: %s\n", why.c_str());
+    trouble = why;
+    ClosePc();
+    CloseService();
+    created = false;
+    phase = Phase::Failed;
+}
+void TryAgain(const std::string& why, double after) {   // joining: the next look at the room
+    if (!why.empty() && why != trouble) std::fprintf(stderr, "coop: %s (trying again)\n", why.c_str());
+    trouble = why;
+    ClosePc();
+    CloseService();
+    phase = Phase::Looking;
+    join_at = Now() + after;
+}
+void Gone(const char* why) {
+    std::fprintf(stderr, "coop: the partner is gone (%s)\n", why);
+    ClosePc();
+    seat = 0;
+    if (how.host) { phase = created ? Phase::Waiting : Phase::Opening; trouble.clear(); }
+    else TryAgain("", 2);   // (their game may be back: a lost connection, a restart)
+}
+
+// ---- the room service (under lock) ----
+void OpenService(const std::string& path) {
+    CloseService();
+    ws_at = Now();
+    ws = nr_ws_open((service + path).c_str());
+}
+void SignalOut(bool description, const std::string& text) {   // this side's offer or answer, or a candidate, to the other
+    const std::size_t nl = text.find('\n');
+    if (nl == std::string::npos || !ws) return;
+    const std::string head = JsonEscape(text.substr(0, nl)), body = JsonEscape(text.substr(nl + 1));
+    const std::string to = how.host ? "\"to\":" + std::to_string(seat) + "," : "";
+    const std::string message = description ? "{\"t\":\"signal\"," + to + "\"data\":{\"type\":\"" + head + "\",\"sdp\":\"" + body + "\"}}"
+                                            : "{\"t\":\"signal\"," + to + "\"data\":{\"mid\":\"" + head + "\",\"cand\":\"" + body + "\"}}";
+    nr_ws_send(ws, message.c_str());
+}
+bool Connect(bool offerer) {
+    if (!how.direct && !relay_ok) {
+        const std::string why = "The private relay is not available right now: try again later.";
+        if (how.host) Fail(why);
+        else TryAgain(why, 30);
+        return false;
+    }
+    ClosePc();
+    pc_at = Now();
+    pc = nr_pc_new(ice.data(), static_cast<int>(ice.size()), !how.direct, offerer);
+    if (!pc) { Fail("The connection could not be set up (see the log)."); return false; }
+    phase = Phase::Connecting;
+    return true;
+}
+void FromService(const std::string& j) {
+    std::string t;
+    if (!JsonText(j, "t", t)) return;
+    if (t == "hello" && how.host) {
+        const std::string create = "{\"t\":\"create\",\"scene\":0,\"max\":2,\"name\":\"Player\",\"public\":false,\"info\":\"" + RoomInfo() + "\"}";
+        nr_ws_send(ws, create.c_str());
+    } else if (t == "created" && how.host) {
+        JsonText(j, "code", code);
+        JsonText(j, "token", token);
+        TakeIce(j);
+        relay_ok = JsonTrue(j, "relay");
+        created = true;
+        if (phase == Phase::Opening) phase = Phase::Waiting;
+        std::fprintf(stderr, "coop: game %s open on the room service (%.0f ms); relay %s\n", Code2().c_str(), 1000 * (Now() - ws_at),
+                     relay_ok ? "ready" : "not available");
+        if (!relay_ok && !how.direct) { Fail("The private relay is not available right now: try again later."); return; }
+        if (const char* path = std::getenv("PWR_COOP_CODE_FILE")) {   // (tests: the one joining reads it)
+            if (std::FILE* f = std::fopen(path, "wb")) { std::fprintf(f, "%s\n", code.c_str()); std::fclose(f); }
+        }
+    } else if (t == "resumed") {
+        std::fprintf(stderr, "coop: back on the room service\n");
+        lost_at = 0;
+    } else if (t == "member" && how.host) {
+        const int id = static_cast<int>(JsonNumber(j, "id", 0));
+        if (up && Now() - heard > Silent) Gone("nothing heard from them, and someone joins");
+        if (!up) { ClosePc(); seat = id; if (phase == Phase::Connecting) phase = Phase::Waiting; }
+    } else if (t == "left" && how.host) {
+        if (!up && pc && JsonNumber(j, "id", 0) == seat) { ClosePc(); seat = 0; phase = Phase::Waiting; }   // they gave up
+    } else if (t == "signal") {
+        std::string value, type, mid;
+        if (JsonText(j, "cand", value)) {
+            JsonText(j, "mid", mid);
+            if (pc) nr_pc_candidate(pc, mid.c_str(), value.c_str());
+        } else if (JsonText(j, "type", type) && JsonText(j, "sdp", value)) {
+            if (how.host && type == "offer" && !up && seat && JsonNumber(j, "from", 0) == seat) {
+                if (Connect(false)) nr_pc_remote(pc, "offer", value.c_str());
+            } else if (!how.host && type == "answer" && pc) nr_pc_remote(pc, "answer", value.c_str());
+        }
+    } else if (t == "room" && !how.host && phase == Phase::Looking) {
+        std::string info;
+        if (!JsonText(j, "info", info) || info != RoomInfo()) { Fail("Your partner has another version of msr2ds: both need the same."); return; }
+        if (j.find("\"open\":false") != std::string::npos) { TryAgain(ServiceWhy("full"), 5); return; }
+        nr_ws_send(ws, "{\"t\":\"join\"}");
+    } else if (t == "joined" && !how.host) {
+        TakeIce(j);
+        relay_ok = JsonTrue(j, "relay");
+        Connect(true);
+    } else if (t == "error" || t == "closed") {
+        std::string why;
+        JsonText(j, "why", why);
+        if (how.host) {
+            created = false;
+            if (!up) Fail(ServiceWhy(why));
+            else CloseService();   // (the game goes on; no one new can join)
+        } else if (!up) {
+            if (!ever_linked && (why == "no-room" || why == "update")) Fail(ServiceWhy(why));
+            else TryAgain(ServiceWhy(why), 5);
+        }
+    }
+}
+void ServiceLost() {
+    ws = 0;
+    ws_open = false;
+    if (phase == Phase::Off || phase == Phase::Failed) return;
+    if (how.host) {
+        if (!created) { Fail("The room service cannot be reached. Is the internet connection up?"); return; }
+        if (!lost_at) { lost_at = Now(); std::fprintf(stderr, "coop: the room service's connection dropped: reconnecting\n"); }
+        retry_at = Now() + 3;   // (the room waits a minute for its host)
         return;
     }
-    if (!partner || told_gone) return;   // (what shows the partner, or a goodbye, of a link that has ended)
-    heard = Now();
-    if (h.kind == CoopState) {
-        if (static_cast<std::int32_t>(h.time_ms - seen_ms) > 0) { seen_ms = h.time_ms; seen_at = heard; }
-        states.push_back(data);
-        while (states.size() > 64) states.pop_front();
-    } else if (h.kind == CoopBye) {
-        heard = -1e9;
-        Gone("their game ended");
-    }
+    if (!up) TryAgain("The room service cannot be reached. Is the internet connection up?", 5);
 }
 
-void Read() {
-    char data[2048];
-    std::string opened_data;
-    for (int count = 0; count < 256; ++count) {   // (a flood of strangers' datagrams does not hold the thread)
-        sockaddr_in from{};
-        socklen_t length = sizeof from;
-        const int got = static_cast<int>(recvfrom(sock, data, sizeof data, 0, reinterpret_cast<sockaddr*>(&from), &length));
-        if (got <= 0) return;
-        const std::lock_guard<std::mutex> guard(lock);
-        if (have_server && Same(from, server) && got >= 6 && std::memcmp(data, "MSCR\x01", 5) == 0) {
-            if (data[5] == 5 && coop_unseal(secret.key, data + 6, static_cast<std::size_t>(got - 6), opened_data)) {
-                relay_heard = Now();
-                partner_there = true;   // (known before the server says so)
-                FromPartner(opened_data);
-            } else if (data[5] == 2) FromServer(data, got);
-            continue;
+// ---- what the library says (under lock) ----
+void FromPartnerCtrl(const std::uint8_t* data, int size) {
+    const char kind = static_cast<char>(data[0]);
+    const std::string bytes(reinterpret_cast<const char*>(data) + 1, static_cast<std::size_t>(size - 1));
+    std::string message;
+    if (kind == Whole) message = bytes;
+    else if (kind == Part || kind == Last) {
+        if (assembling.size() + bytes.size() > LongestMessage) { assembling.clear(); return; }
+        assembling += bytes;
+        if (kind == Part) return;
+        message.swap(assembling);
+        assembling.clear();
+    } else {
+        if (kind == Bye) Gone("their game ended");
+        return;
+    }
+    if (message.empty()) return;
+    (static_cast<unsigned char>(message[0]) >= CoopService ? services : messages).push_back(std::move(message));
+}
+void FromPartnerPlay(const std::uint8_t* data, int size) {
+    CoopHeader h;
+    if (size < static_cast<int>(sizeof h)) return;
+    std::memcpy(&h, data, sizeof h);
+    if (std::memcmp(h.magic, CoopMagic, 4) != 0 || h.version != CoopVersion || h.size != size) return;
+    ++states_in;
+    if (last_number && h.number > last_number + 1 && h.number - last_number < 1000) states_missed += h.number - last_number - 1;
+    if (h.number > last_number) last_number = h.number;
+    states.emplace_back(reinterpret_cast<const char*>(data), static_cast<std::size_t>(size));
+    while (states.size() > 64) states.pop_front();
+}
+void Event(const NrEvent& e) {
+    switch (e.kind) {
+    case NR_WS_OPEN: if (e.id == ws) ws_open = true; break;
+    case NR_WS_TEXT: if (e.id == ws && e.text) FromService(e.text); break;
+    case NR_WS_CLOSED: if (ws && e.id == ws) ServiceLost(); break;
+    case NR_PC_DESC: case NR_PC_CAND: if (pc && e.id == pc && e.text) SignalOut(e.kind == NR_PC_DESC, e.text); break;
+    case NR_PC_STATE:
+        if (!pc || e.id != pc) break;
+        if (up && (e.value == 4 || e.value == 5)) Gone(e.value == 4 ? "the connection failed" : "the connection closed");
+        else if (!up && e.value == 4) {
+            if (how.host) { ClosePc(); seat = 0; phase = Phase::Waiting; std::fprintf(stderr, "coop: a partner could not connect\n"); }
+            else TryAgain("Your partner's game could not be reached.", 3);
         }
-        if (force_relay || !coop_unseal(secret.key, data, static_cast<std::size_t>(got), opened_data)) continue;
-        if (!Direct() || Same(from, peer)) { peer = from; direct_heard = Now(); }
-        Try(from);
-        FromPartner(opened_data);
+        break;
+    case NR_CH_OPEN:
+        if (!pc || e.id != pc) break;
+        channel_open[e.value & 1] = true;
+        if (channel_open[0] && channel_open[1] && !up) {
+            up = true;
+            ever_linked = true;
+            phase = Phase::Linked;
+            heard = kept = stats_at = Now();
+            ++partners;
+            messages.clear(); services.clear(); states.clear(); assembling.clear();
+            states_in = states_out = states_missed = last_number = 0;
+            trouble.clear();
+            char route[16];
+            int rtt = -1;
+            nr_pc_route(pc, route, sizeof route, &rtt);
+            std::fprintf(stderr, "coop: linked with a partner (connected in %.0f ms, %s)\n", 1000 * (heard - pc_at),
+                         !std::strcmp(route, "relay") ? "through the private relay" : route[0] ? "directly" : "?");
+            if (!how.host) CloseService();   // (the service's part is done: the seat is free again)
+        }
+        break;
+    case NR_CH_CLOSED: if (pc && e.id == pc && e.value == 0 && up) Gone("the connection closed"); break;
+    case NR_CH_MSG:
+        if (!pc || e.id != pc || !e.data || e.len < 1 || !up) break;
+        heard = Now();
+        if (e.value == 1) FromPartnerPlay(e.data, e.len);
+        else FromPartnerCtrl(e.data, e.len);
+        break;
     }
 }
 
-void Work() {
-    const std::lock_guard<std::mutex> guard(lock);
+void Tick() {   // under lock, every few ms
     const double now = Now();
-    if (!told_gone && now - heard > Silent) Gone("nothing heard from them");
-    if (have_server && now - server_told >= (partner && !told_gone ? 5. : 1.)) {
-        server_told = now;
-        std::string here = ToServer(1);
-        here += static_cast<char>(hosting ? 0 : 1);
-        const sockaddr_in own = Own();
-        here.append(reinterpret_cast<const char*>(&own.sin_addr.s_addr), 4);
-        here.append(reinterpret_cast<const char*>(&own.sin_port), 2);
-        here.resize(64, '\0');
-        Put(here, server);
+    while (!late.empty() && late.front().at <= now) {
+        if (pc && up) nr_pc_send(pc, late.front().channel, late.front().data.data(), static_cast<int>(late.front().data.size()));
+        late.pop_front();
     }
-    if (partner && !told_gone && !out.empty()) {
-        if (out_sent != out_from && now - out_progress > Again) { out_sent = out_from; out_progress = now; }   // lost: again from there
-        if (out_sent == out_from) out_progress = now;
-        for (int pieces = 0; pieces < 16; ++pieces) {
-            const std::size_t at = out_sent - out_from;
-            if (at >= out.size() || at >= Window) break;
-            const std::size_t size = std::min(PieceSize, out.size() - at);
-            SendPiece(out_sent, out.data() + at, size);
-            out_sent += static_cast<std::uint32_t>(size);
+    if (phase == Phase::Off || phase == Phase::Failed) return;
+    if (up) {
+        if (now - heard > Silent) { Gone("nothing heard from them"); return; }
+        if (now - kept >= KeepAlive) { kept = now; Put(0, std::string(1, Alive)); }
+        if (now - stats_at >= 30) {
+            char route[16];
+            int rtt = -1;
+            nr_pc_route(pc, route, sizeof route, &rtt);
+            std::fprintf(stderr, "coop: link: %s, round trip %d ms; shown %u times here, %u there, %u lost on the way\n",
+                         !std::strcmp(route, "relay") ? "through the private relay" : "directly", rtt, states_in, states_out, states_missed);
+            stats_at = now;
+            states_in = states_out = states_missed = 0;
         }
     }
-    if (now - piece_sent >= KeepAlive) SendPiece(out_sent, nullptr, 0);
+    if (how.host) {
+        if (phase == Phase::Opening && !created && now - ws_at > 15) { Fail("The room service did not answer. Is the internet connection up?"); return; }
+        if (phase == Phase::Connecting && !up && now - pc_at > Attempt) {
+            ClosePc(); seat = 0; phase = Phase::Waiting;
+            std::fprintf(stderr, "coop: a partner could not connect in %.0f s\n", Attempt);
+        }
+        if (created && !ws && now >= retry_at) {   // back on the room, with its token
+            if (now - lost_at > 55) {
+                created = false;
+                if (up) std::fprintf(stderr, "coop: the room service's connection is lost: no one new can join\n");
+                else Fail("The connection to the room service was lost: host again.");
+                return;
+            }
+            retry_at = now + 5;
+            OpenService("/v1/host/" + code + "?token=" + token + "&proto=" + std::to_string(Proto));
+        }
+        return;
+    }
+    if (phase == Phase::Looking && !ws && now >= join_at) OpenService("/v1/join/" + code + "?proto=" + std::to_string(Proto));
+    else if (phase == Phase::Looking && ws && now - ws_at > 15) TryAgain("The room service did not answer. Is the internet connection up?", 3);
+    else if (phase == Phase::Connecting && !up && now - pc_at > Attempt) TryAgain("Your partner's game could not be reached.", 3);
 }
 
 void Run() {
-    bool resolved = false;
-    double again = 0;
     while (!stopping) {
-        if (!resolved && Now() >= again) {   // (the names are looked up here: it can take seconds)
-            again = Now() + 5;
-            sockaddr_in where{};
-            if (!how.server.empty() && Resolve(how.server, CoopServerPort, where)) {
-                const std::lock_guard<std::mutex> guard(lock);
-                server = where;
-                have_server = true;
-            }
-            const bool addressed = how.address.empty() || Resolve(how.address, CoopPort, where);
-            if (!how.address.empty() && addressed) {
-                const std::lock_guard<std::mutex> guard(lock);
-                Try(where);
-            }
-            resolved = addressed && (how.server.empty() || have_server);
+        const std::intptr_t wake = nr_wake_socket();
+        if (wake >= 0) {
+            fd_set f;
+            FD_ZERO(&f);
+#ifdef _WIN32
+            FD_SET(static_cast<SOCKET>(wake), &f);
+#else
+            FD_SET(static_cast<int>(wake), &f);
+#endif
+            timeval wait{0, 4000};
+            select(static_cast<int>(wake) + 1, &f, nullptr, nullptr, &wait);
+            nr_wake_drain();
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
         }
-        pollfd wait{};
-        wait.fd = sock;
-        wait.events = POLLIN;
-        host_poll(&wait, 1, 5);
-        Read();
-        Work();
+        NrEvent e;
+        while (nr_next(&e)) {
+            {
+                const std::lock_guard<std::mutex> guard(lock);
+                Event(e);
+            }
+            std::free(e.text);
+            std::free(e.data);
+        }
+        const std::lock_guard<std::mutex> guard(lock);
+        Tick();
     }
 }
 
 }   // namespace
 
+bool coop_net_available() { return nr_available(); }
+
+std::string coop_net_clean_code(const std::string& typed) {
+    std::string out;
+    for (const char c : typed) {
+        if (c == ' ' || c == '-' || c == '\t') continue;
+        const char upper = (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
+        if (!std::strchr(CodeChars, upper) || upper == '\0') return "";
+        out += upper;
+    }
+    return out.size() == CodeLength ? out : "";
+}
+
 bool coop_net_open(const CoopLink& link) {
     coop_net_close();
-    const std::string code = coop_code_clean(link.code);
-    if (code.empty()) { std::fprintf(stderr, "coop: that is no join code\n"); return false; }
-#ifdef _WIN32
-    static const bool started = [] { WSADATA data; return WSAStartup(MAKEWORD(2, 2), &data) == 0; }();
-    if (!started) return false;
-#endif
-    sock = socket(AF_INET, SOCK_DGRAM, 0);
-    if (sock == NoSock) return false;
-    sockaddr_in here{};
-    here.sin_family = AF_INET;
-    // (PWR_COOP_LOCAL=1, tests: on this computer only, so no firewall asks)
-    const bool local = link.local || std::getenv("PWR_COOP_LOCAL") != nullptr;
-    here.sin_addr.s_addr = htonl(local ? INADDR_LOOPBACK : INADDR_ANY);
-    here.sin_port = htons(static_cast<unsigned short>(link.host ? link.port : 0));
-    int bound = bind(sock, reinterpret_cast<sockaddr*>(&here), sizeof here);
-    if (bound != 0 && link.host && !link.server.empty()) {   // (with a server any port does)
-        here.sin_port = 0;
-        bound = bind(sock, reinterpret_cast<sockaddr*>(&here), sizeof here);
-    }
-    if (bound != 0) {
-        std::fprintf(stderr, "coop: port %d is taken\n", link.port);
-        host_close(sock);
-        sock = NoSock;
-        return false;
-    }
-#ifdef _WIN32
-    u_long on = 1;
-    ioctlsocket(sock, FIONBIO, &on);
-    // (a datagram to a port nobody has open makes the next reads fail with WSAECONNRESET: not for this socket)
-    BOOL off = FALSE;
-    DWORD got = 0;
-    WSAIoctl(sock, _WSAIOW(IOC_VENDOR, 12), &off, sizeof off, nullptr, 0, &got, nullptr, nullptr);
-#else
-    fcntl(sock, F_SETFL, fcntl(sock, F_GETFL, 0) | O_NONBLOCK);
-    fcntl(sock, F_SETFD, FD_CLOEXEC);
-#endif
+    if (!nr_available()) { std::fprintf(stderr, "coop: online co-op is not in this build (no tools/build_netdeps.sh libraries)\n"); return false; }
+    const std::string joining = link.host ? "" : coop_net_clean_code(link.code);
+    if (!link.host && joining.empty()) { std::fprintf(stderr, "coop: that is no join code\n"); return false; }
+    static const bool ends = [] { return std::atexit([] { nr_shutdown(); }) == 0; }();   // (the library's threads stop before it is torn down)
+    (void)ends;
+    const std::lock_guard<std::mutex> guard(lock);
     how = link;
-    hosting = link.host;
-    force_relay = std::getenv("PWR_COOP_RELAY") != nullptr;   // (tests: only through the server)
-    secret = coop_code_secret(code);
-    std::random_device random;
-    for (int i = 0; i < 16; ++i) nonce[i] = static_cast<std::uint8_t>(random());
-    for (int i = 16; i < 24; ++i) nonce[i] = 0;
-    do session = random(); while (!session);
-    tries.clear();
-    partner = 0;
-    have_server = server_full = partner_there = other_version = false;
-    told_gone = true;
-    heard = direct_heard = relay_heard = server_heard = server_told = -1e9;
-    round_trip = 0;
-    seen_at = 0;
-    opened = Now();
+    if (const char* d = std::getenv("MSR_COOP_DIRECT"); d && *d == '1') how.direct = true;
+    const char* other = std::getenv("PWR_COOP_SERVICE");
+    service = other && *other ? other : ServiceDefault;
+    lag_ms = loss_percent = 0;
+    if (const char* lag = std::getenv("PWR_COOP_LAG")) {
+        lag_ms = std::atoi(lag);
+        if (const char* colon = std::strchr(lag, ':')) loss_percent = std::atoi(colon + 1);
+    }
+    trouble.clear();
+    code = joining;
+    token.clear();
+    created = ever_linked = false;
+    lost_at = retry_at = join_at = 0;
+    seat = 0;
+    ClosePc();
+    messages.clear(); services.clear(); states.clear(); assembling.clear();
+    if (link.host) {
+        phase = Phase::Opening;
+        OpenService(std::string("/v1/host?game=") + GameId + "&proto=" + std::to_string(Proto));
+        if (!ws) { phase = Phase::Off; std::fprintf(stderr, "coop: the room service cannot be reached\n"); return false; }
+    } else {
+        phase = Phase::Looking;
+    }
+    std::fprintf(stderr, "coop: %s%s%s\n", link.host ? "hosting: opening a game on the room service" : ("joining game " + Code2()).c_str(),
+                 how.direct ? ", a direct connection allowed" : "", lag_ms ? " (test: what goes from here is late)" : "");
     stopping = false;
     runner = new std::thread(Run);
-    // (the code is the key: it is not logged)
-    std::fprintf(stderr, "coop: %s%s%s\n", link.host ? "hosting, waiting for a partner" : "joining", link.server.empty() ? "" : " through the connection server",
-                 local ? " on this computer" : "");
     return true;
 }
 
 void coop_net_close() {
-    if (sock == NoSock) return;
-    // what is still on its way first: an item taken just before the game ends is the partner's too
-    for (const double until = Now() + 2; Now() < until; std::this_thread::sleep_for(std::chrono::milliseconds(5))) {
+    bool linked;
+    {
         const std::lock_guard<std::mutex> guard(lock);
-        if (!partner || told_gone || out.empty()) break;
+        if (phase == Phase::Off && !runner) return;
+        linked = up;
+        if (linked) Put(0, std::string(1, Bye));
+    }
+    // what is still on its way first: an item taken just before the game ends is the partner's too
+    if (linked) {
+        const double until = Now() + 0.5 + lag_ms / 1000.0;
+        while (Now() < until) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            const std::lock_guard<std::mutex> guard(lock);
+            if (late.empty() && Now() > until - 0.5) break;
+        }
     }
     stopping = true;
     if (runner) { runner->join(); delete runner; runner = nullptr; }
-    for (int i = 0; partner && i < 3; ++i) {
-        const CoopHeader bye = Header(CoopBye, sizeof bye);
-        Send(&bye, sizeof bye);
-    }
-    host_close(sock);
-    sock = NoSock;
-    partner = 0;
-    heard = -1e9;
-}
-
-std::string coop_net_status() {
     const std::lock_guard<std::mutex> guard(lock);
-    if (sock == NoSock) return "Off";
-    const double now = Now();
-    if (partner && now - heard < Silent) {
-        char text[96];
-        std::snprintf(text, sizeof text, "Linked with your partner %s, %.0f ms", Direct() ? "directly" : "through the connection server", round_trip);
-        return text;
-    }
-    if (other_version) return "Your partner has another version of msr2ds: both need the same";
-    if (server_full) return "Two players are already using this join code";
-    if (!how.server.empty() && now - server_heard > 8 && now - opened > 8) return "No answer from the connection server " + how.server;
-    if (!hosting && how.server.empty() && tries.empty() && now - opened > 8) return "The address " + how.address + " was not found";
-    return hosting ? "Waiting for your partner" : "Looking for your partner's game";
+    ClosePc();
+    CloseService();
+    phase = Phase::Off;
+    created = false;
+    code.clear();
+    trouble.clear();
 }
 
 bool coop_net_linked() {
     const std::lock_guard<std::mutex> guard(lock);
-    return partner && Now() - heard < Silent;
+    return up && Now() - heard < Silent;
 }
 
 unsigned coop_net_partner() {
@@ -478,9 +574,44 @@ unsigned coop_net_partner() {
     return partners;
 }
 
+std::string coop_net_code() {
+    const std::lock_guard<std::mutex> guard(lock);
+    return how.host && !created ? std::string() : code;
+}
+
+bool coop_net_failed() {
+    const std::lock_guard<std::mutex> guard(lock);
+    return phase == Phase::Failed;
+}
+
+std::string coop_net_status() {
+    const std::lock_guard<std::mutex> guard(lock);
+    switch (phase) {
+    case Phase::Off: return "Off";
+    case Phase::Failed: return trouble;
+    case Phase::Linked: {
+        char route[16], text[96];
+        int rtt = -1;
+        nr_pc_route(pc, route, sizeof route, &rtt);
+        std::snprintf(text, sizeof text, "Linked with your partner %s", std::strcmp(route, "relay") ? "directly" : "through the private relay");
+        std::string out = text;
+        if (rtt >= 0) out += ", " + std::to_string(rtt) + " ms";
+        return out;
+    }
+    case Phase::Opening: return "Opening your game to a partner...";
+    default: break;
+    }
+    if (how.host) return phase == Phase::Connecting ? "Your partner is connecting..." : "Waiting for your partner";
+    if (!trouble.empty()) return trouble + " Trying again...";
+    return phase == Phase::Connecting ? "Connecting to your partner's game..." : "Looking for your partner's game...";
+}
+
 void coop_net_send(const void* data, int size) {
     const std::lock_guard<std::mutex> guard(lock);
-    if (partner) Send(data, size);
+    if (!up || size <= 0) return;
+    ++states_out;
+    if (loss_percent > 0 && static_cast<int>(dice() % 100) < loss_percent) return;
+    Put(1, std::string(static_cast<const char*>(data), static_cast<std::size_t>(size)));
 }
 
 int coop_net_receive(void* data, int size) {
@@ -495,10 +626,12 @@ int coop_net_receive(void* data, int size) {
 
 void coop_net_say(const std::string& message) {
     const std::lock_guard<std::mutex> guard(lock);
-    if (!partner) return;
-    const std::uint32_t size = static_cast<std::uint32_t>(message.size());
-    out.append(reinterpret_cast<const char*>(&size), 4);
-    out += message;
+    if (!up || message.size() > LongestMessage) return;
+    if (message.size() <= PartSize) { Put(0, std::string(1, Whole) + message); return; }
+    for (std::size_t at = 0; at < message.size(); at += PartSize) {
+        const bool last = at + PartSize >= message.size();
+        Put(0, std::string(1, last ? Last : Part) + message.substr(at, PartSize));
+    }
 }
 
 bool coop_net_hear(std::string& message, bool service) {

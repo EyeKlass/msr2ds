@@ -352,7 +352,8 @@ struct LauncherSnapshot {
     std::string coop_status;      ///< "Waiting for your partner", "Linked with your partner directly, 23 ms" ...
     std::string coop_note;        ///< What to do next, or what went wrong
     bool coop_note_bad = false;
-    std::string coop_server;      ///< The connection server's address, empty for none
+    bool coop_online = true;      ///< This build has online co-op's libraries
+    bool coop_failed = false;     ///< The link stopped trying: coop_status says why
     bool report_tab = false;             ///< The REPORT tab is shown (the launcher; the game's menu once it has the logs)
     bool report_option = false;          ///< Reports can be sent from here (an app to sign in with; a way to reach GitHub)
     std::vector<SessionLog> report_logs; ///< The play sessions' logs, newest first
@@ -442,7 +443,6 @@ struct OverlayAction {
         CoopJoin,                 ///< msr-native: join a partner's game, `text` the join code (the launcher)
         CoopStop,                 ///< msr-native: end the co-op, or stop joining
         CoopCopyCode,             ///< msr-native: the join code to the clipboard
-        CoopServer,               ///< msr-native: the connection server's address, `text`
     };
     Kind kind;
     EmulatorSettings emulator{};
@@ -582,8 +582,6 @@ private:
     int sync_confirm = 0;                ///< Save sync's conflict: the answer being asked again (1 keep, 2 the server's)
     // The CO-OP tab's fields
     std::array<char, 160> coop_code_input{};
-    std::array<char, 160> coop_server_input{};
-    bool coop_server_editing = false;
     // The REPORT tab's fields, kept while the launcher (or the game) is open
     std::string report_log;               ///< The chosen log's file name ("": the newest)
     bool report_logs_pending = false;     ///< The tab opened before the logs were read: focus the list when they come

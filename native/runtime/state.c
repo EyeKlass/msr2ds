@@ -148,10 +148,11 @@ static void say(const char *m) {
     pthread_mutex_lock(&msg_lock); snprintf(msg_text, sizeof msg_text, "%s", m); msg_new = 1; pthread_mutex_unlock(&msg_lock);
     fprintf(stderr, "state: %s\n", m);
 }
-void msr_state_note(const char *m) {
-    pthread_mutex_lock(&msg_lock); snprintf(msg_text, sizeof msg_text, "%s", m); msg_new = 1; pthread_mutex_unlock(&msg_lock);
-    fprintf(stderr, "%s\n", m);
+void msr_state_note_as(const char *shown, const char *logged) {
+    pthread_mutex_lock(&msg_lock); snprintf(msg_text, sizeof msg_text, "%s", shown); msg_new = 1; pthread_mutex_unlock(&msg_lock);
+    fprintf(stderr, "%s\n", logged);
 }
+void msr_state_note(const char *m) { msr_state_note_as(m, m); }
 const char *msr_state_message(void) {   /* the newest message once, or NULL */
     static char out[160];
     pthread_mutex_lock(&msg_lock);

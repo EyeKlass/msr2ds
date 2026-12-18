@@ -27,6 +27,7 @@ int msr_settings_aspect_4_3(void);            /* 4:3 mode as played (not in 3DS 
 void msr_state_quick_save(void);             /* state.c: the settings' Quick save and Quick load (main thread) */
 void msr_state_quick_load(void);
 void msr_state_note(const char *text);        /* state.c: a message of another part, shown and logged as those */
+void msr_state_note_as(const char *shown, const char *logged);   /* the same, with other words in the log */
 const char *msr_state_message(void);          /* state.c: "Saved", "Loaded"... once, for the screen */
 int msr_fxaa(void);                           /* FXAA on the game's picture (#51) */
 int msr_smooth_packs(void);                   /* texture packs' textures filtered smoothly (#51) */

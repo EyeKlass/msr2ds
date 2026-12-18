@@ -511,17 +511,16 @@ Two players, each in their own game, in one world. You see each other with the r
 Metroids, DNA, doors and the levels' events. Each player has their own energy and ammunition. A hit on an enemy counts in
 both games, and a Metroid that dies in one dies in the other.
 
-**To host:** open the **CO-OP** tab, in the launcher or in the game's menu, and choose **Host a game**. You get a join code;
-give it only to the person you want in your game. Your partner joins the file you play.
+**To host:** open the **CO-OP** tab, in the launcher or in the game's menu, and choose **Host a game**. Your game shows a
+six-character join code; give it only to the person you want in your game. Your partner joins the file you play.
 
 **To join:** type the code on the launcher's **CO-OP** tab and choose **Join**. The game starts with a copy of your partner's
 save, kept in `user/coop-save`, so your own saves stay as they are. Open the file your partner plays, and you start at their
 last checkpoint.
 
-**Finding each other.** With a connection server, the code is all it takes; both players enter the same one on the CO-OP
-tab. It is a small program anyone can run: [tools/coop-server](tools/coop-server). Without one, the host opens UDP port
-47800 in their router, and the partner types the code followed by `@` and the host's address, for example
-`ABCD-EFGH-JKMN@203.0.113.5`. Everything is encrypted with a key made from the code: a connection server cannot read it.
+There is nothing to set up: no address to type and no port to open. The two games find each other through the gminustwo
+ports' room service and play through a private relay, encrypted from end to end, so neither player sees the other's
+address.
 
 Good to know:
 
@@ -770,6 +769,10 @@ cmake -S native -B build -G Ninja && cmake --build build -j 8
 build/msr-native.exe                 # from the UCRT64 shell (MSYS2's DLLs); its user folder is build/user
 python tools/package/windows.py build   # -> dist/msr-native-<version>-windows-x64.zip
 ```
+
+Online co-op needs its network libraries (libdatachannel and Mbed TLS, from pinned sources): run
+`bash tools/build_netdeps.sh build/netdeps-win` once and add `-DMSR_NETDEPS=build/netdeps-win` to the first `cmake`
+(on Linux and macOS, any folder). Without them the program builds with online co-op left out.
 
 ### Linux
 
