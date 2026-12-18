@@ -14,11 +14,19 @@ struct CoopView {
     bool fetching = false;      // the launcher: joining, the host's save not here yet
     std::string code, status, note;
     bool note_bad = false;
+    bool open_to_anyone = false;   // hosting puts the game in the list of open games, under `name`
+    std::string name;
+    std::vector<CoopRoom> rooms;   // the launcher: the open games, while its CO-OP tab shows them
+    bool looking = false;          // "Join any public room": looking for one
 };
 CoopView coop_menu_view();
 void coop_menu_host();                        // in the game: now; in the launcher: for the game about to start
 void coop_menu_join(const std::string& typed);   // the launcher: the host's code
 void coop_menu_stop();
+void coop_menu_open_to_anyone(bool open);
+void coop_menu_name(const std::string& typed);
+void coop_menu_join_any();                    // the launcher: the fullest open game that takes a player (8 s to find one)
+void coop_menu_browse();                      // the launcher's CO-OP tab shows: the list of open games is wanted
 // The launcher, each frame: true once the game should start, with the environment set for it (coop_menu_started clears it)
 bool coop_menu_tick();
 void coop_menu_started();

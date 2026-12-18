@@ -2801,6 +2801,24 @@ void Overlay::DrawCoop(const LauncherSnapshot& l, float label_width, const std::
         default_focus();
         ImGui::EndDisabled();
         Note("Your partner joins the file you play. You get a join code for them.");
+        Label("Open to anyone", label_width);
+        bool open = l.coop_open_to_anyone;
+        if (OnOff("##coopopen", &open)) {
+            Act(OverlayAction::Kind::CoopOpenToAnyone, 0, open ? "1" : "0");
+        }
+        if (l.coop_open_to_anyone) {
+            Label("Your name", label_width);
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (!coop_name_editing) std::snprintf(coop_name_input.data(), coop_name_input.size(), "%s", l.coop_name.c_str());
+            ImGui::InputTextWithHint("##coopname", "Player", coop_name_input.data(), 17);
+            coop_name_editing = ImGui::IsItemActive();
+            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                Act(OverlayAction::Kind::CoopName, 0, coop_name_input.data());
+            }
+        }
+        Note(l.coop_open_to_anyone ? "Your game is in every msr2ds launcher's list of open games: anyone can join it and play "
+                                     "your file with you. The code works as well."
+                                   : "Only someone you give the code to can join.");
         if (l.active) {
             Section("JOIN A PARTNER");
             ImGui::BeginDisabled(!l.can_play);
@@ -2808,11 +2826,43 @@ void Overlay::DrawCoop(const LauncherSnapshot& l, float label_width, const std::
             ImGui::SetNextItemWidth(-FLT_MIN);
             const bool entered = ImGui::InputTextWithHint("##coopcode", "K7MPQ2", coop_code_input.data(),
                                                           coop_code_input.size(), ImGuiInputTextFlags_EnterReturnsTrue);
-            if (ImGui::Button("Join", {-FLT_MIN, 0.f}) || entered) {
-                Act(OverlayAction::Kind::CoopJoin, 0, coop_code_input.data());
+            if (l.coop_looking) {   // "Join any public room" (as in the other online co-op ports)
+                wrapped(accent, "Looking for a public room...");
+                if (ImGui::Button("Cancel###coopanycancel", {-FLT_MIN, 0.f})) {
+                    Act(OverlayAction::Kind::CoopStop);
+                }
+            } else {
+                const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * .5f;
+                if (ImGui::Button("Join", {half, 0.f}) || entered) {
+                    Act(OverlayAction::Kind::CoopJoin, 0, coop_code_input.data());
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Join any public room", {-FLT_MIN, 0.f})) {
+                    Act(OverlayAction::Kind::CoopJoinAny);
+                }
             }
             ImGui::EndDisabled();
             Note("The game starts with a copy of your partner's save, kept apart (user/coop-save): your own saves stay as they are.");
+            Section("OPEN GAMES");
+            if (ImGui::GetTime() - coop_browse_asked > 1.0) {   // (the list keeps coming while this tab shows)
+                coop_browse_asked = ImGui::GetTime();
+                Act(OverlayAction::Kind::CoopBrowse);
+            }
+            if (l.coop_rooms.empty()) Note("None right now. A game shows here when its host turns on Open to anyone.");
+            ImGui::BeginDisabled(!l.can_play);
+            for (std::size_t i = 0; i < l.coop_rooms.size() && i < 20; ++i) {
+                const auto& room = l.coop_rooms[i];
+                const bool full = room.players >= room.max;
+                char line[96];
+                std::snprintf(line, sizeof line, "%s's game    %s###cooproom%zu", room.name.empty() ? "Player" : room.name.c_str(),
+                              !room.same ? "another version of msr2ds" : full ? "playing with a partner" : "join", i);
+                ImGui::BeginDisabled(full || !room.same);
+                if (ImGui::Button(line, {-FLT_MIN, 0.f})) {
+                    Act(OverlayAction::Kind::CoopJoin, 0, room.code);
+                }
+                ImGui::EndDisabled();
+            }
+            ImGui::EndDisabled();
         } else {
             Note("To join a partner instead, go back to the launcher: its CO-OP tab takes their code.");
         }

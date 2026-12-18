@@ -437,13 +437,18 @@ tests). Tested on Windows with an RTX 5090 at 1x-10x internal resolution (4K = 9
     WebRTC (libdatachannel, encrypted with DTLS), through Cloudflare's TURN relay so neither learns the other's address:
     a reliable channel for the messages (a long one in parts), an unordered one that never resends for the poses. Built
     with `tools/build_netdeps.sh <prefix>` and `-DMSR_NETDEPS=<prefix>`; without them the CO-OP tab says online co-op is
-    not in the build. The log shows two characters of a code and no address, and every 30 s the link's round trip and
+    not in the build. Open to anyone, the host's game is in the service's list of msr2ds games (the launcher's Open
+    games, and Join any public room: the fullest that takes a player, 8 s to find one); while a partner is there the
+    room says it is full. The guest's launcher leaves with a token that its game shows on connecting, and for ten
+    minutes the host takes no other partner (a stranger from the list is told so and stops). The log shows two characters of a code and no address, and every 30 s the link's round trip and
     the poses lost on the way.
   - The CO-OP tab (`coop_menu.cpp`): joining fetches the host's save into `user/coop-save` in the launcher, then starts
     the game on it at the host's checkpoint.
   - Tests: `PWR_COOP_HOST=1` and `PWR_COOP_JOIN=1` link two copies through the room service (the host writes its code to
     `PWR_COOP_CODE_FILE`, the one joining reads it there); `PWR_COOP_LAG=<ms>[:<loss %>]` sends late and loses poses,
-    `PWR_COOP_DIRECT=1` (or `MSR_COOP_DIRECT=1`) allows a direct connection; `PWR_COOP_ECHO=<frames>` shows Samus's own past beside her; `PWR_COOP_CONSOLE=<file>` runs Lua and
+    `PWR_COOP_DIRECT=1` (or `MSR_COOP_DIRECT=1`) allows a direct connection; `PWR_COOP_PUBLIC=<name>` lists the tests'
+    host, `PWR_COOP_AUTO=host|join:<code>|any` presses the launcher's buttons, `PWR_COOP_JOIN_DELAY=<s>` makes a game
+    started to join link later; `PWR_COOP_ECHO=<frames>` shows Samus's own past beside her; `PWR_COOP_CONSOLE=<file>` runs Lua and
     the game's functions from a file; `PWR_COOP_TRACE=1` logs moves, shots and hits, `PWR_COOP_TIMES=1` the cost (0.2 ms a
     frame on a Ryzen 9 9950X3D).
   - Not shared: the map, each game's own movements of the enemies, and reserve tanks' contents. Not with a game mod that

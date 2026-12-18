@@ -841,6 +841,10 @@ extern "C" void msr_overlay_frame(void) {
         case Kind::CoopJoin:
         case Kind::CoopStop:
         case Kind::CoopCopyCode:
+        case Kind::CoopOpenToAnyone:
+        case Kind::CoopName:
+        case Kind::CoopBrowse:
+        case Kind::CoopJoinAny:
             msr_launcher_action(static_cast<int>(action.kind), action.text.c_str());
             break;
         case Kind::Quit:

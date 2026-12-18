@@ -354,6 +354,11 @@ struct LauncherSnapshot {
     bool coop_note_bad = false;
     bool coop_online = true;      ///< This build has online co-op's libraries
     bool coop_failed = false;     ///< The link stopped trying: coop_status says why
+    bool coop_open_to_anyone = false;   ///< Hosting lists the game among the open games
+    std::string coop_name;        ///< The name it is listed under
+    struct CoopRoom { std::string code, name; int players = 1, max = 2; bool same = true; };
+    std::vector<CoopRoom> coop_rooms;   ///< The launcher: the open games (same: the same version of msr2ds)
+    bool coop_looking = false;    ///< The launcher: "Join any public room" looks for one
     bool report_tab = false;             ///< The REPORT tab is shown (the launcher; the game's menu once it has the logs)
     bool report_option = false;          ///< Reports can be sent from here (an app to sign in with; a way to reach GitHub)
     std::vector<SessionLog> report_logs; ///< The play sessions' logs, newest first
@@ -443,6 +448,10 @@ struct OverlayAction {
         CoopJoin,                 ///< msr-native: join a partner's game, `text` the join code (the launcher)
         CoopStop,                 ///< msr-native: end the co-op, or stop joining
         CoopCopyCode,             ///< msr-native: the join code to the clipboard
+        CoopOpenToAnyone,         ///< msr-native: hosting lists the game among the open games, `text` "1" or "0"
+        CoopName,                 ///< msr-native: the name in the list of open games, `text`
+        CoopBrowse,               ///< msr-native: the launcher's CO-OP tab shows (the list of open games is wanted)
+        CoopJoinAny,              ///< msr-native: join any open game (the fullest that takes a player)
     };
     Kind kind;
     EmulatorSettings emulator{};
@@ -582,6 +591,9 @@ private:
     int sync_confirm = 0;                ///< Save sync's conflict: the answer being asked again (1 keep, 2 the server's)
     // The CO-OP tab's fields
     std::array<char, 160> coop_code_input{};
+    std::array<char, 32> coop_name_input{};
+    bool coop_name_editing = false;
+    double coop_browse_asked = -10.0;
     // The REPORT tab's fields, kept while the launcher (or the game) is open
     std::string report_log;               ///< The chosen log's file name ("": the newest)
     bool report_logs_pending = false;     ///< The tab opened before the logs were read: focus the list when they come
