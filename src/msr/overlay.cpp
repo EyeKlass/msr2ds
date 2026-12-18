@@ -2764,12 +2764,16 @@ void Overlay::DrawCoop(const LauncherSnapshot& l, float label_width, const std::
         else Note(l.coop_note.c_str());
     };
     Section("ONLINE CO-OP");
+    if (!l.coop_online) {
+        Note("Online co-op is not in this build of msr2ds.");
+        return;
+    }
     if (!l.coop_available) {
         Note("Not with the game mod that is on: it changes the game's code. Turn it off on the Mods tab to play co-op.");
         return;
     }
     if (l.coop_on) {
-        if (l.coop_hosting) {   // the code, large, in the menu's orange
+        if (l.coop_hosting && !l.coop_code.empty()) {   // the code, large, in the menu's orange
             Note("Your partner types this join code in their launcher's CO-OP tab:");
             const float px = ImGui::GetFontSize() * 2.2f;
             const ImVec2 at = ImGui::GetCursorScreenPos();
@@ -2782,12 +2786,12 @@ void Overlay::DrawCoop(const LauncherSnapshot& l, float label_width, const std::
             default_focus();
             Note("Give it only to the person you want in your game: whoever has it can join.");
         }
-        wrapped(l.coop_linked ? good : accent, l.coop_status);
+        wrapped(l.coop_linked ? good : l.coop_failed ? bad : accent, l.coop_status);
         note();
-        if (ImGui::Button(l.coop_fetching ? "Cancel" : "End the co-op", {-FLT_MIN, 0.f})) {
+        if (ImGui::Button(l.coop_failed ? "OK" : l.coop_fetching ? "Cancel" : "End the co-op", {-FLT_MIN, 0.f})) {
             Act(OverlayAction::Kind::CoopStop);
         }
-        if (!l.coop_hosting) default_focus();
+        if (!l.coop_hosting || l.coop_code.empty()) default_focus();
     } else {
         note();
         ImGui::BeginDisabled(l.active && !l.can_play);
@@ -2802,7 +2806,7 @@ void Overlay::DrawCoop(const LauncherSnapshot& l, float label_width, const std::
             ImGui::BeginDisabled(!l.can_play);
             Label("Join code", label_width);
             ImGui::SetNextItemWidth(-FLT_MIN);
-            const bool entered = ImGui::InputTextWithHint("##coopcode", "ABCD-EFGH-JKMN", coop_code_input.data(),
+            const bool entered = ImGui::InputTextWithHint("##coopcode", "K7MPQ2", coop_code_input.data(),
                                                           coop_code_input.size(), ImGuiInputTextFlags_EnterReturnsTrue);
             if (ImGui::Button("Join", {-FLT_MIN, 0.f}) || entered) {
                 Act(OverlayAction::Kind::CoopJoin, 0, coop_code_input.data());
@@ -2817,17 +2821,8 @@ void Overlay::DrawCoop(const LauncherSnapshot& l, float label_width, const std::
     Note("You see each other, and share items, Metroids, DNA and the levels' events; each has their own energy and "
          "ammunition. Hits on an enemy count for both. The view is 16:9 at the normal zoom while your partner is there, "
          "and save states are off.");
-    if (l.coop_on) return;
-    Label("Connection server", label_width);
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    if (!coop_server_editing) std::snprintf(coop_server_input.data(), coop_server_input.size(), "%s", l.coop_server.c_str());
-    ImGui::InputTextWithHint("##coopserver", "None: play by address", coop_server_input.data(), coop_server_input.size());
-    coop_server_editing = ImGui::IsItemActive();
-    if (ImGui::IsItemDeactivatedAfterEdit()) {
-        Act(OverlayAction::Kind::CoopServer, 0, coop_server_input.data());
-    }
-    Note("It lets two players find each other by the code alone; both need the same one. What you play is encrypted: the "
-         "server cannot read it.");
+    Note("The two games connect through the gminustwo ports' private relay, encrypted: neither of you sees the other's "
+         "address, and there is nothing to set up.");
 }
 
 // The REPORT tab (msr-native's launcher, launcher.cpp's bug reports section): the repository's bug report form, asked

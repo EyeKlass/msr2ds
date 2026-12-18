@@ -5,8 +5,8 @@
 // coop_game.cpp (the way into the game), coop_partner.cpp (the partner's Samus), coop_progress.cpp (items, Metroids,
 // events), coop_fight.cpp (shots, the enemies' life), coop_net.cpp (the link).
 //
-// PWR_COOP_HOST=<port>, PWR_COOP_JOIN=<port> (tests only): two copies on this computer. PWR_COOP_SERVER=<address>: through a
-// connection server there (tools/coop-server); PWR_COOP_RELAY=1: never directly.
+// PWR_COOP_HOST=1, PWR_COOP_JOIN=1 (tests only): a pair through the room service; the host writes its code to
+// PWR_COOP_CODE_FILE, the one joining waits for it there. PWR_COOP_DIRECT=1: a direct connection allowed (coop_net.cpp).
 // PWR_COOP_TIMES=1 (tests only): what the co-op costs the game's thread. PWR_COOP_OFF=1: none of it, not even its hooks.
 // PWR_COOP_CONSOLE=<file> (tests only): when the file is there, its lines run on the game's thread, the results go to the
 // log and to <file>.out, and the file is removed:
@@ -117,8 +117,14 @@ void ConsoleTick(CPU* c) {
     }
 }
 
+std::string Trimmed(std::string s) {
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
+    return s;
+}
+
 bool linking = false, available = false;
 int echo = 0;
+const char* join_file = nullptr;   // (tests: the code to join comes in this file)
 // What the menu asked for, done on the game's thread
 std::mutex asked_lock;
 enum class Ask { Nothing, Open, Stop } asked = Ask::Nothing;
@@ -186,7 +192,29 @@ void Frame(CPU* c) {
         }
     }
     if (!available) return;
+    if (join_file && !linking) {   // (tests: the host's code, once it is there)
+        static int wait = 0;
+        if (++wait % 15 == 0) {
+            char text[32] = "";
+            if (std::FILE* f = std::fopen(join_file, "rb")) { if (!std::fgets(text, sizeof text, f)) text[0] = 0; std::fclose(f); }
+            if (const std::string code = coop_net_clean_code(Trimmed(text)); !code.empty()) {
+                CoopLink link;
+                link.code = code;
+                link.direct = std::getenv("PWR_COOP_DIRECT") != nullptr;
+                Open(link);
+                join_file = nullptr;
+            }
+        }
+    }
     Answer();
+    if (linking) {   // the host's code on the screen once its game is open
+        static std::string shown;
+        if (const std::string code = coop_net_code(); !code.empty() && code != shown && coop_net_partner() == 0) {
+            shown = code;
+            msr_state_note_as(("Co-op: your join code is " + code + " (the CO-OP tab)").c_str(),
+                              ("Co-op: your join code is " + code.substr(0, 2) + "....").c_str());   // (a log may be shared)
+        }
+    }
     if ((!linking && echo <= 0) || k_abandoned()) return;
     static const bool timed = std::getenv("PWR_COOP_TIMES") != nullptr;
     const double from = Now();
@@ -211,23 +239,18 @@ extern "C" void msr_coop_install(void) {
     const char* join = std::getenv("PWR_COOP_JOIN");
     if (!GameFits()) { std::fprintf(stderr, "coop: not available: a mod changed the game's code, or this release lacks some of it\n"); return; }
     if (!rt_add_call_hook(FrameLimiter, Frame)) { std::fprintf(stderr, "coop: no hook left\n"); return; }
-    if (host || join) {   // (the tests' pair; the code only has to be the same for both)
+    if (host) {   // (the tests' pair)
         CoopLink link;
-        link.host = host != nullptr;
-        link.code = "TEST-TEST-TEST";
-        link.local = true;
-        if (const char* server = std::getenv("PWR_COOP_SERVER")) link.server = server;
-        link.port = host ? std::atoi(host) : 0;
-        if (join && link.server.empty()) link.address = std::string("127.0.0.1:") + join;
+        link.host = true;
+        link.direct = std::getenv("PWR_COOP_DIRECT") != nullptr;
         Open(link);
+    } else if (join) {
+        join_file = std::getenv("PWR_COOP_CODE_FILE");
     } else if (const char* role = std::getenv("MSR_COOP"); role && *role) {   // the launcher's (coop_menu.cpp)
-        const auto env = [](const char* name) { const char* v = std::getenv(name); return std::string(v ? v : ""); };
+        const char* code = std::getenv("MSR_COOP_CODE");
         CoopLink link;
         link.host = std::string(role) == "host";
-        link.code = env("MSR_COOP_CODE");
-        link.server = env("MSR_COOP_SERVER");
-        link.address = env("MSR_COOP_ADDRESS");
-        link.port = link.host ? CoopPort : 0;
+        link.code = code ? code : "";
         Open(link);
     }
     PartnerStart(echo);

@@ -7,6 +7,7 @@
 # release tarball, unpacked); zstd the same way (libzstd-dev, or the third argument: the
 # emulator-based build's externals/zstd). LINUXDEPLOY: the linuxdeploy AppImage (it collects libpng and
 # the others the program links; the system keeps glibc, the Vulkan loader, X11, Wayland and the sound servers).
+# MSR_NETDEPS: online co-op's libraries (tools/build_netdeps.sh; default ~/msr2ds-netdeps, built there when missing).
 # MSR_JOBS: parallel compiles (default 8). The AppImage holds the program, recomp/ (the recompiler: the launcher
 # builds the native code from the player's dump with it) and the licenses. No game code or data.
 set -euo pipefail
@@ -23,8 +24,10 @@ version="$(sed -n 's/^set(MSR_NATIVE_VERSION "\([^"]*\)").*/\1/p' "$root/native/
 [ -n "$version" ] || { echo "no MSR_NATIVE_VERSION in native/CMakeLists.txt" >&2; exit 1; }
 [ -x "$linuxdeploy" ] || { echo "no linuxdeploy at $linuxdeploy (set LINUXDEPLOY)" >&2; exit 1; }
 
+netdeps="${MSR_NETDEPS:-$HOME/msr2ds-netdeps}"
+bash "$root/tools/build_netdeps.sh" "$netdeps"
 cmake -S "$root/native" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release ${sdl:+-DMSR_SDL3_SOURCE="$sdl"} \
-      ${zstd:+-DMSR_ZSTD_SOURCE="$zstd"}
+      ${zstd:+-DMSR_ZSTD_SOURCE="$zstd"} -DMSR_NETDEPS="$netdeps"
 ninja -C "$build" -j "$jobs" msr-native
 
 appdir="$build/AppDir"
@@ -43,6 +46,7 @@ cp "$root/tools/package/README.txt" "$appdir/usr/share/doc/msr-native/README.txt
 cp "$root/native/LICENSE" "$appdir/usr/share/doc/msr-native/LICENSE-GPL-3.0.txt"
 cp "$root/license.txt" "$appdir/usr/share/doc/msr-native/LICENSE-GPL-2.0.txt"
 cp "$root/externals/msr-imgui/LICENSE.txt" "$appdir/usr/share/doc/msr-native/LICENSE-Dear-ImGui.txt"
+for f in "$netdeps"/licenses/*; do cp "$f" "$appdir/usr/share/doc/msr-native/LICENSE-online-$(basename "$f")"; done   # online co-op's libraries
 cp "$root/native/runtime/shaders/fsr/LICENSE-AMD-FidelityFX.txt" "$appdir/usr/share/doc/msr-native/"
 cp "$root/native/runtime/drm_lease/LICENSE-MHGU-Recomp.txt" "$appdir/usr/share/doc/msr-native/"   # the leased second display, MIT
 if [ -n "$zstd" ]; then cp "$zstd/LICENSE" "$appdir/usr/share/doc/msr-native/LICENSE-zstd.txt"   # zstd, BSD

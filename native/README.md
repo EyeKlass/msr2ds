@@ -430,14 +430,20 @@ tests). Tested on Windows with an RTX 5090 at 1x-10x internal resolution (4K = 9
   - Fights (`coop_fight.cpp`): a shot is a call of the gun's fire method, made again on the partner actor's own gun with
     the direction it had; it opens doors but takes nothing from enemies. An enemy is named by its spawn point, and what
     its life loses in one game it loses in the other. Each game moves its own enemies.
-  - The link (`coop_net.cpp`, `coop_crypto.cpp`): UDP on a thread of its own, sealed with XChaCha20-Poly1305 under a key
-    made from the join code; poses may get lost, messages all arrive in order. Through `tools/coop-server` the two find
-    each other and play directly, or through it where they cannot. `tools/dev/coop_crypto_test.cpp` checks the encryption
-    against the published vectors, `tools/dev/coop_net_test.py` every way two players can meet.
+  - The link (`coop_net.cpp`, `runtime/netrelay.cpp`): the gminustwo ports' room service (`wss://relay.gminustwo.workers.dev`,
+    a Cloudflare Worker in 3DWorldRecomp's `service/relay`, shared with 3D New Land; msr2ds is in its `GAMES` as
+    `00040000001bb200` for every release) gives the host's game a six-character code and keeps its room open while it
+    hosts, so the partner's launcher, then their game, and later a restarted one, can each join. The two then connect over
+    WebRTC (libdatachannel, encrypted with DTLS), through Cloudflare's TURN relay so neither learns the other's address:
+    a reliable channel for the messages (a long one in parts), an unordered one that never resends for the poses. Built
+    with `tools/build_netdeps.sh <prefix>` and `-DMSR_NETDEPS=<prefix>`; without them the CO-OP tab says online co-op is
+    not in the build. The log shows two characters of a code and no address, and every 30 s the link's round trip and
+    the poses lost on the way.
   - The CO-OP tab (`coop_menu.cpp`): joining fetches the host's save into `user/coop-save` in the launcher, then starts
     the game on it at the host's checkpoint.
-  - Tests: `PWR_COOP_HOST=<port>` and `PWR_COOP_JOIN=<port>` link two copies on one computer, `PWR_COOP_LOCAL=1` keeps the
-    tab's link there; `PWR_COOP_ECHO=<frames>` shows Samus's own past beside her; `PWR_COOP_CONSOLE=<file>` runs Lua and
+  - Tests: `PWR_COOP_HOST=1` and `PWR_COOP_JOIN=1` link two copies through the room service (the host writes its code to
+    `PWR_COOP_CODE_FILE`, the one joining reads it there); `PWR_COOP_LAG=<ms>[:<loss %>]` sends late and loses poses,
+    `PWR_COOP_DIRECT=1` (or `MSR_COOP_DIRECT=1`) allows a direct connection; `PWR_COOP_ECHO=<frames>` shows Samus's own past beside her; `PWR_COOP_CONSOLE=<file>` runs Lua and
     the game's functions from a file; `PWR_COOP_TRACE=1` logs moves, shots and hits, `PWR_COOP_TIMES=1` the cost (0.2 ms a
     frame on a Ryzen 9 9950X3D).
   - Not shared: the map, each game's own movements of the enemies, and reserve tanks' contents. Not with a game mod that

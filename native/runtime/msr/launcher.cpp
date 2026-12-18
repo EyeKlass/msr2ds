@@ -3151,7 +3151,8 @@ void CoopTo(Snapshot& s) {
     s.coop_status = view.status;
     s.coop_note = view.note;
     s.coop_note_bad = view.note_bad;
-    s.coop_server = view.server;
+    s.coop_online = view.online;
+    s.coop_failed = view.failed;
 }
 
 void Publish() {
@@ -3317,7 +3318,6 @@ extern "C" void msr_launcher_action(int kind, const char* text) {
     case Kind::CoopHost: coop_menu_host(); break;
     case Kind::CoopJoin: coop_menu_join(text ? text : ""); break;
     case Kind::CoopStop: coop_menu_stop(); break;
-    case Kind::CoopServer: coop_menu_server(text ? text : ""); break;
     case Kind::CoopCopyCode:
         if (const std::string code = coop_menu_view().code; !code.empty()) SDL_SetClipboardText(code.c_str());
         break;

@@ -8,16 +8,17 @@ void coop_menu_start(const std::string& user_folder, bool in_game);
 bool coop_menu_changed();   // since the last coop_menu_view (looked at each frame)
 struct CoopView {
     bool available = true;      // the running game has it (not with a mod that changes the game's code)
+    bool online = true;         // this build has online co-op's libraries
     bool on = false, hosting = false, linked = false;
+    bool failed = false;        // the link stopped trying: the status says why
     bool fetching = false;      // the launcher: joining, the host's save not here yet
-    std::string code, status, note, server;
+    std::string code, status, note;
     bool note_bad = false;
 };
 CoopView coop_menu_view();
 void coop_menu_host();                        // in the game: now; in the launcher: for the game about to start
-void coop_menu_join(const std::string& typed);   // the launcher: a code, or code@address without a connection server
+void coop_menu_join(const std::string& typed);   // the launcher: the host's code
 void coop_menu_stop();
-void coop_menu_server(const std::string& address);
 // The launcher, each frame: true once the game should start, with the environment set for it (coop_menu_started clears it)
 bool coop_menu_tick();
 void coop_menu_started();

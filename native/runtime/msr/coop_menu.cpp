@@ -1,7 +1,7 @@
-// The CO-OP page behind the scenes (coop_menu.h). The host's game shows the join code; the one who joins types it in the
-// launcher, which links to the host's game, gets its save and starts the game on it, in a folder of its own
-// (user/coop-save, one earlier copy kept beside it): the player's own saves are never touched. The game then links again
-// (the environment's MSR_COOP: host or join, MSR_COOP_CODE, _SERVER, _ADDRESS).
+// The CO-OP page behind the scenes (coop_menu.h). The host's game opens itself on the room service and shows the join
+// code it gets; the one who joins types it in the launcher, which links to the host's game, gets its save and starts the
+// game on it, in a folder of its own (user/coop-save, one earlier copy kept beside it): the player's own saves are never
+// touched. The game then links again (the environment's MSR_COOP: host or join, and MSR_COOP_CODE).
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -15,12 +15,7 @@
 #include <mutex>
 #include <utility>
 #include <vector>
-#include "coop_crypto.h"
 #include "coop_menu.h"
-
-#ifndef MSR_COOP_SERVER
-#define MSR_COOP_SERVER ""
-#endif
 
 namespace fs = std::filesystem;
 namespace {
@@ -28,18 +23,14 @@ namespace {
 std::mutex lock;
 fs::path user;
 bool in_game = false, fetching = false, start = false, changed = true, note_bad = false;
-CoopLink link;           // being hosted or joined; no code: none
-std::string server, note, last_status;
+bool on = false;         // hosting or joining
+CoopLink link;
+std::string note, last_status;
 double asked = -1e9;
 
 double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 fs::path Path(const std::string& text) { return fs::path(std::u8string(text.begin(), text.end())); }
 std::string Text(const fs::path& path) { const std::u8string s = path.u8string(); return std::string(s.begin(), s.end()); }
-std::string Trim(std::string s) {
-    while (!s.empty() && std::strchr(" \t\r\n", s.back())) s.pop_back();
-    while (!s.empty() && std::strchr(" \t\r\n", s.front())) s.erase(0, 1);
-    return s;
-}
 void SetEnv(const char* name, const std::string& value) {   // empty: removed
 #ifdef _WIN32
     _putenv_s(name, value.c_str());
@@ -141,15 +132,10 @@ void coop_menu_start(const std::string& user_folder, bool game) {
     const std::lock_guard<std::mutex> guard(lock);
     user = Path(user_folder);
     in_game = game;
-    server = MSR_COOP_SERVER;
-    std::ifstream in(user / "msr" / "coop-server.txt");
-    if (in) std::getline(in, server);
-    server = Trim(server);
     if (game && !Env("MSR_COOP").empty()) {   // started by the launcher for it: the game opens the link itself (coop.cpp)
+        on = true;
         link.host = Env("MSR_COOP") == "host";
         link.code = Env("MSR_COOP_CODE");
-        link.server = Env("MSR_COOP_SERVER");
-        link.address = Env("MSR_COOP_ADDRESS");
         const std::string file = Env("MSR_COOP_FILE");
         if (!link.host && !file.empty()) note = "Open file " + file + " in the file select: the one your partner plays.";
     }
@@ -167,16 +153,18 @@ CoopView coop_menu_view() {
     CoopView view;
     view.linked = coop_net_linked();
     view.available = !in_game || coop_game_available();
+    view.online = coop_net_available();
+    view.failed = coop_net_failed();
+    const std::string code = coop_net_code();
     const std::lock_guard<std::mutex> guard(lock);
     changed = false;
-    view.on = !link.code.empty();
+    view.on = on;
     view.hosting = link.host;
     view.fetching = fetching;
-    view.code = link.code;
+    view.code = link.host ? code : link.code;
     view.status = view.on ? last_status : "";
     view.note = note;
     view.note_bad = note_bad;
-    view.server = server;
     return view;
 }
 
@@ -186,14 +174,9 @@ void coop_menu_host() {
         const std::lock_guard<std::mutex> guard(lock);
         link = CoopLink{};
         link.host = true;
-        link.code = coop_code_clean(Env("PWR_COOP_CODE"));   // (tests: a code known beforehand)
-        if (link.code.empty()) link.code = coop_code_new();
-        link.port = CoopPort;
-        link.server = server;
+        on = true;
         note_bad = false;
-        note = server.empty() ? "No connection server is set: your partner types the code, then @ and your address (for example " + link.code +
-                                    "@203.0.113.5), and UDP port " + std::to_string(CoopPort) + " has to be open to them."
-                              : "";
+        note.clear();
         changed = true;
         if (!in_game) { start = true; return; }
         opened = link;
@@ -206,31 +189,22 @@ void coop_menu_join(const std::string& typed) {
     {
         const std::lock_guard<std::mutex> guard(lock);
         if (in_game) return;
-        std::string code = Trim(typed), address;
-        if (const std::size_t at = code.find('@'); at != std::string::npos) { address = Trim(code.substr(at + 1)); code.resize(at); }
         changed = true;
         note_bad = true;
         link = CoopLink{};
-        link.code = coop_code_clean(code);
-        if (link.code.empty()) { note = "That is not a join code: it has twelve letters and digits, like ABCD-EFGH-JKMN."; return; }
-        link.server = address.empty() ? server : "";
-        link.address = address;
-        if (link.server.empty() && address.empty()) {
-            link = CoopLink{};
-            note = "No connection server is set: type the code, then @ and your partner's address.";
-            return;
-        }
+        link.code = coop_net_clean_code(typed);
+        if (link.code.empty()) { note = "That is not a join code: it has six letters and digits, like K7MPQ2."; return; }
         note_bad = false;
         note.clear();
-        fetching = true;
+        on = fetching = true;
         asked = -1e9;
         opened = link;
     }
     if (!coop_net_open(opened)) {
         const std::lock_guard<std::mutex> guard(lock);
         link = CoopLink{};
-        fetching = false;
-        note = "The link could not be opened (see the log).";
+        on = fetching = false;
+        note = coop_net_available() ? "The link could not be opened (see the log)." : "Online co-op is not in this build.";
         note_bad = changed = true;
     }
 }
@@ -240,22 +214,13 @@ void coop_menu_stop() {
     {
         const std::lock_guard<std::mutex> guard(lock);
         link = CoopLink{};
-        fetching = start = false;
+        on = fetching = start = false;
         note.clear();
         changed = true;
         game = in_game;
     }
     if (game) coop_game_stop();
     else coop_net_close();
-}
-
-void coop_menu_server(const std::string& address) {
-    const std::lock_guard<std::mutex> guard(lock);
-    server = Trim(address);
-    changed = true;
-    std::error_code e;
-    fs::create_directories(user / "msr", e);
-    std::ofstream(user / "msr" / "coop-server.txt") << server << "\n";
 }
 
 bool coop_menu_tick() {
@@ -285,6 +250,7 @@ bool coop_menu_tick() {
             changed = true;
             if (!coop_unpack_save(message, folder, file, why)) {
                 link = CoopLink{};
+                on = false;
                 note = why;
                 note_bad = true;
                 break;
@@ -301,17 +267,16 @@ bool coop_menu_tick() {
     if (!start) return false;
     start = false;
     SetEnv("MSR_COOP", link.host ? "host" : "join");
-    SetEnv("MSR_COOP_CODE", link.code);
-    SetEnv("MSR_COOP_SERVER", link.server);
-    SetEnv("MSR_COOP_ADDRESS", link.address);
+    SetEnv("MSR_COOP_CODE", link.host ? "" : link.code);
     return true;
 }
 
 void coop_menu_started() {
-    for (const char* name : {"MSR_COOP", "MSR_COOP_CODE", "MSR_COOP_SERVER", "MSR_COOP_ADDRESS", "MSR_COOP_FILE"}) SetEnv(name, "");
+    for (const char* name : {"MSR_COOP", "MSR_COOP_CODE", "MSR_COOP_FILE"}) SetEnv(name, "");
     const std::lock_guard<std::mutex> guard(lock);
     if (!link.host) { SetEnv("PWR_SAVE_DIR", ""); SetEnv("RECOMP_SAVES_OFF", ""); }
     link = CoopLink{};
+    on = false;
     note.clear();
     changed = true;
 }
