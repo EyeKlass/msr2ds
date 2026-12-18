@@ -1514,7 +1514,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
 
     // An eighth page, REPORT (a bug report sent to GitHub with a session's log): the launcher's, and the game's menu's
     // A ninth, CO-OP, with it.
-    const int TabCount = l.report_tab ? 9 : 7;
+    const int TabCount = l.report_tab ? 9 : 8;   // (CO-OP before REPORT, as in the other 3DS ports: 2026-12-17)
     if (tab >= TabCount) tab = 0;
     if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_PageUp, false)) {
         requested_tab = (tab + TabCount - 1) % TabCount;
@@ -1591,7 +1591,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
     // PageUp / PageDown (above) or a click change it; focus stays in the page.
     if (requested_tab >= 0) tab = requested_tab;
     {
-        static constexpr const char* names[9] = {"GAME", "DISPLAY", "HUD", "CONTROLS", "MODS", "TEXTURES", "CHEATS", "REPORT", "CO-OP"};
+        static constexpr const char* names[9] = {"GAME", "DISPLAY", "HUD", "CONTROLS", "MODS", "TEXTURES", "CHEATS", "CO-OP", "REPORT"};
         ImDrawList* draw = ImGui::GetWindowDrawList();
         float px = 17.f * scale, track = 2.5f * scale;
         const float pad = 14.f * scale, h = 36.f * scale;
@@ -2309,16 +2309,16 @@ void Overlay::DrawMenu(float scale, bool appearing) {
 #endif
             end_tab_item();
         }
-        if (l.report_tab && tab_item("Report", 7)) {
+        if (tab_item("Co-op", 7)) {
+            DrawCoop(l, label_width, default_focus);
+            end_tab_item();
+        }
+        if (l.report_tab && tab_item("Report", 8)) {
             if (fresh) {
                 Act(OverlayAction::Kind::LauncherReportLogs);   // (the logs as they are now)
                 report_logs_pending = l.report_logs.empty();     // (the game's menu reads them when the tab first opens)
             }
             DrawReport(l, label_width, default_focus);
-            end_tab_item();
-        }
-        if (l.report_tab && tab_item("Co-op", 8)) {
-            DrawCoop(l, label_width, default_focus);
             end_tab_item();
         }
     }
