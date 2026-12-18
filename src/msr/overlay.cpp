@@ -1305,7 +1305,7 @@ ModsSnapshot Overlay::ModsCopy() {
 }
 
 bool Overlay::ModsTabShown() const {
-    return was_visible && (tab == 4 || tab == 5);   // DrawMenu's Mods and Textures
+    return was_visible && (tab == 5 || tab == 6);   // DrawMenu's Mods and Textures
 }
 
 void Overlay::ChangeMods(OverlayAction::Kind kind, int value,
@@ -1591,7 +1591,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
     // PageUp / PageDown (above) or a click change it; focus stays in the page.
     if (requested_tab >= 0) tab = requested_tab;
     {
-        static constexpr const char* names[9] = {"GAME", "DISPLAY", "HUD", "CONTROLS", "MODS", "TEXTURES", "CHEATS", "CO-OP", "REPORT"};
+        static constexpr const char* names[9] = {"GAME", "CO-OP", "DISPLAY", "HUD", "CONTROLS", "MODS", "TEXTURES", "CHEATS", "REPORT"};
         ImDrawList* draw = ImGui::GetWindowDrawList();
         float px = 17.f * scale, track = 2.5f * scale;
         const float pad = 14.f * scale, h = 36.f * scale;
@@ -1864,7 +1864,11 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             }
             end_tab_item();
         }
-        if (tab_item("Display", 1)) {
+        if (tab_item("Co-op", 1)) {
+            DrawCoop(l, label_width, default_focus);
+            end_tab_item();
+        }
+        if (tab_item("Display", 2)) {
             original_note("It shows the 3DS's 5:3 view: widescreen, ultrawide, Fill 16:10, 4:3 mode and the camera zoom "
                           "wait until it's off.");
             if (e.deck_preset) {
@@ -2213,7 +2217,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             }
             end_tab_item();
         }
-        if (tab_item("HUD", 2)) {
+        if (tab_item("HUD", 3)) {
             original_note("The HUD, the map and the menus are the game's own, on the touch screen: these rows are for "
                           "the single screen, and wait until it's off.");
             ImGui::BeginDisabled(original);
@@ -2269,19 +2273,19 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             ImGui::EndDisabled();
             end_tab_item();
         }
-        if (tab_item("Controls", 3)) {
+        if (tab_item("Controls", 4)) {
             DrawControls(scale, label_width, default_focus);
             end_tab_item();
         }
-        if (tab_item("Mods", 4)) {
+        if (tab_item("Mods", 5)) {
             DrawGameMods(default_focus);
             end_tab_item();
         }
-        if (tab_item("Textures", 5)) {
+        if (tab_item("Textures", 6)) {
             DrawTexturePacks(label_width, default_focus);
             end_tab_item();
         }
-        if (tab_item("Cheats", 6)) {
+        if (tab_item("Cheats", 7)) {
             row("Infinite energy");
             player_changed |= OnOff("##energy", &p.infinite_energy);
             default_focus();
@@ -2307,10 +2311,6 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             Note("Taken: what a hit takes from Samus, for the hits that Hard and Fusion make harder. Dealt: what "
                  "Samus's hits take from enemies, bosses and Metroids. 100% is the game's own.");
 #endif
-            end_tab_item();
-        }
-        if (tab_item("Co-op", 7)) {
-            DrawCoop(l, label_width, default_focus);
             end_tab_item();
         }
         if (l.report_tab && tab_item("Report", 8)) {
