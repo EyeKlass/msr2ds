@@ -9,7 +9,9 @@
 //
 // Enemies. Each game moves its own; a spawn point has the same name in both, so an enemy is named by the point it came
 // from (SpawnHook). What an enemy's life drops by here is taken from it there as well (Hit), and the last of it kills it
-// the way the game does, so a Metroid's fight ends for both (its doors, its DNA).
+// the way the game does, so a Metroid's fight ends for both (its doors, its DNA). A hit also says what the enemy has left
+// in the game of the one who hit it: one that is dead there dies here, whatever its life here, so a sum that rounds a
+// little differently in each game never leaves it alive with a sliver; one whose last life went only here is told back.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -126,6 +128,18 @@ u32 LifeOf(Enemy& enemy) {
 
 void PutU32(std::string& out, u32 v) { out.append(reinterpret_cast<const char*>(&v), 4); }
 u32 GetU32(const std::string& in, std::size_t& at) { u32 v = 0; if (at + 4 <= in.size()) std::memcpy(&v, in.data() + at, 4); at += 4; return v; }
+void PutFloat(std::string& out, float f) { u32 bits; std::memcpy(&bits, &f, 4); PutU32(out, bits); }
+float GetFloat(const std::string& in, std::size_t& at) { const u32 bits = GetU32(in, at); float f; std::memcpy(&f, &bits, 4); return f; }
+
+// What an enemy lost here, and what it has left here (0 or less: it is dead)
+void SayHit(const std::string& area, const std::string& name, float lost, float left) {
+    std::string message(1, static_cast<char>(HitMessage));
+    PutU32(message, NameHash(area));
+    PutFloat(message, lost);
+    PutFloat(message, left);
+    message += name;
+    coop_net_say(message);
+}
 
 // The gun of the partner's actor that is of the same class
 u32 GunLike(u32 actor, u32 gun_class) {
@@ -205,11 +219,7 @@ void FightTick(CPU* c, const std::string& area, bool together) {
         if (!std::isfinite(now)) continue;
         const float lost = enemy.life - now;
         if (enemy.known && lost > .01f && together) {
-            std::string message(1, static_cast<char>(HitMessage));
-            PutU32(message, NameHash(area));
-            u32 bits; std::memcpy(&bits, &lost, 4); PutU32(message, bits);
-            message += name;
-            coop_net_say(message);
+            SayHit(area, name, lost, now);
             if (trace) std::fprintf(stderr, "coop: %s lost %.1f, %.1f left\n", name.c_str(), lost, now);
         }
         enemy.life = now;
@@ -237,18 +247,19 @@ void FightMessage(CPU* c, const std::string& message, const std::string& area) {
         if (at == message.size() && coming.size() < 64) coming.push_back(shot);
         return;
     }
-    const u32 bits = GetU32(message, at);
-    float lost;
-    std::memcpy(&lost, &bits, 4);
-    if (at >= message.size() || !(lost > 0) || !(lost < 1e6f)) return;
+    const float lost = GetFloat(message, at);
+    const float there = GetFloat(message, at);   // what it has left in the partner's game
+    if (at >= message.size() || !(lost >= 0) || !(lost < 1e6f) || !std::isfinite(there)) return;
     const std::string name = message.substr(at, 100);
     const auto it = enemies.find(name);
     if (it == enemies.end()) return;
     const u32 life = LifeOf(it->second);
     if (!life) return;
-    const float left = Rf(life + Life) - lost;
-    if (trace) std::fprintf(stderr, "coop: the partner took %.1f from %s, %.1f left\n", lost, name.c_str(), left);
-    if (left > 0) {
+    const float here = Rf(life + Life);
+    if (!(here > 0)) return;   // already dying here: the game is at it, and the partner was told by this game's own hit
+    const float left = here - lost;
+    if (trace) std::fprintf(stderr, "coop: the partner took %.1f from %s, %.1f left here, %.1f there\n", lost, name.c_str(), left, there);
+    if (left > 0 && there > 0) {
         Wf(life + Life, left);
         it->second.life = left;
         it->second.known = true;
@@ -257,6 +268,21 @@ void FightMessage(CPU* c, const std::string& message, const std::string& area) {
     it->second.life = 0;
     it->second.known = false;
     CallGame(c, rd32(rd32(life) + LifeDie), {{life, 1, 0}, {}});
+    if (there > 0) SayHit(area, name, 0, 0);   // its last life went only here: it dies in the partner's game as well
+}
+
+// (tests) the enemies known in this area: spawn point, its enemy's name, life (-1: none now) and where it is, each ending in ;
+std::string EnemyText() {
+    std::string out;
+    for (auto& [name, enemy] : enemies) {
+        const u32 life = LifeOf(enemy);
+        const u32 actor_name = life && ValidRange(enemy.actor, ActorName + 4) ? rd32(enemy.actor + ActorName) : 0;
+        const u32 text = Valid(actor_name) ? rd32(actor_name) : 0;
+        char line[64];
+        std::snprintf(line, sizeof line, "\t%.5f\t%08x;", life ? Rf(life + Life) : -1.f, static_cast<unsigned>(life + Life));
+        out += name + "\t" + (Valid(text) ? Text(text, 100) : std::string("-")) + line;
+    }
+    return out;
 }
 
 // A Metroid died in the partner's game: the one fought here dies as well, as the game has it. False when none is

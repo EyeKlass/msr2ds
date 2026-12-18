@@ -1,10 +1,12 @@
 // The co-op link between two players (coop_net.cpp) and what they send each other (coop.cpp fills and reads it).
 #pragma once
+#include <bit>
 #include <cstdint>
+#include <limits>
 #include <string>
 
 constexpr char CoopMagic[5] = "MSCO";
-constexpr std::uint8_t CoopVersion = 3;   // both players need the same: raised with any change to the structures below
+constexpr std::uint8_t CoopVersion = 4;   // both players need the same: raised with any change to the structures below
 
 #pragma pack(push, 1)
 struct CoopHeader {
@@ -43,8 +45,15 @@ struct CoopPlayer {
 };
 #pragma pack(pop)
 
+// Players on Windows, Linux, macOS and Android play together: what goes between them is these structures and numbers
+// copied as they are in memory (the messages' too: 32-bit words, floats as their bits), so every build must lay them out
+// alike. A compiler that would not stops here, not in a game that misreads its partner.
+static_assert(sizeof(CoopHeader) == 16 && sizeof(CoopPiece) == 40 && sizeof(CoopPlayer) == 38, "the co-op datagrams' layout");
+static_assert(std::endian::native == std::endian::little, "co-op sends numbers as they are in memory: little-endian");
+static_assert(std::numeric_limits<float>::is_iec559 && sizeof(float) == 4, "co-op sends floats as their bits");
+
 constexpr float CoopTurnUnit = 8192.f, CoopOffsetUnit = 64.f;
-constexpr int CoopMaxDatagram = sizeof(CoopPlayer) + CoopMaxBones * 12 * 2;   // 1,002 bytes: below any network's limit
+constexpr int CoopMaxDatagram = sizeof(CoopPlayer) + CoopMaxBones * 12 * 2;   // 998 bytes: below any network's limit
 
 // How the two find each other. With a connection server (tools/coop-server) the join code is enough; without one, the
 // joining player needs the host's address, and the host's port must be open to it.

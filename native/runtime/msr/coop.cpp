@@ -47,6 +47,7 @@ std::string RunLine(CPU* c, const std::string& line) {
         in >> which;
         return StoreText(which);
     }
+    if (verb == "enemies") return EnemyText();
     if (verb == "poke") {
         std::string at_text, word;
         in >> at_text >> word;
