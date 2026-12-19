@@ -219,16 +219,70 @@ void ScaleContactMinimum() {
         std::fprintf(stderr, "msr: floor contacts: the collision's minimum follows the frame time above 30 FPS\n");
 }
 
+long long SteadyNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// The HUD's fades above 30 FPS (#118: the game froze for good, Samus ignoring every button, as a reserve tank was spent).
+// The first time a full reserve tank is used, the game stops for about 4 s and the HUD shows it (0x498F50, its step at
+// +0x25B8, -1 none). Two of its steps wait until the parts of the HUD that fade away and back (+0x24CC, +0x24D0, +0x24D4)
+// are at exactly 0.5 and exactly 1.0. Their fade (0x49BB2C, 2.0 a second) ends on those values when a step goes past
+// them, but also stops by itself at 0.999 and 0.501, short of them. At 30 FPS the eighth step always goes past; at 60
+// FPS the fifteenth comes to 1.0 give or take a millionth of a second of frame time, so it could stay at 0.99998 or
+// 0.50002 (120 and 144 FPS the same), and the game waited forever. A value stopped there goes to its end before the
+// next fade. The second fade (0x49C12C) stops the same way (+0x2584, +0x2588) and its glow then stayed off.
+constexpr GameAddr HudFade{0x49BB2C}, HudFade2{0x49C12C};
+constexpr u32 HudFades = 0x24C8, HudFades2 = 0x2584, HudTankStep = 0x25B8;
+constexpr u32 FadeOne = 0x3F800000u, FadeNearOne = 0x3F7FBE77u, FadeHalf = 0x3F000000u, FadeNearHalf = 0x3F004189u;
+
+void EndFades(u32 at, int count) {
+    if (!Mapped(at) || !Mapped(at + 4u * static_cast<u32>(count) - 4u)) return;
+    for (int i = 0; i < count; i++, at += 4) {
+        const u32 value = rd32(at);
+        if (value >= FadeNearOne && value < FadeOne) wr32(at, FadeOne);
+        else if (value > FadeHalf && value <= FadeNearHalf) wr32(at, FadeHalf);
+    }
+}
+
+void HudFadeHook(CPU* c) {
+    const u32 hud = c->r[0];
+    EndFades(hud + HudFades, 4);
+    // the reserve tank's show in the log, should it ever last again (about 4 s; a pause menu or a station may add to it)
+    static long long since; static bool told;
+    if (!Mapped(hud + HudTankStep)) return;
+    const int step = static_cast<int>(rd32(hud + HudTankStep));
+    if (step < 1 || step > 5) { since = 0; told = false; return; }
+    const long long now = SteadyNs();
+    if (!since) since = now;
+    if (told || now - since < 12'000'000'000LL) return;
+    told = true;
+    std::fprintf(stderr, "msr: the HUD has shown a spent reserve tank for 12 s, the game waits (#118): step %d, fades %08x %08x %08x, "
+                 "dim %08x, counters %u %u %u %u\n", step, rd32(hud + 0x24CC), rd32(hud + 0x24D0), rd32(hud + 0x24D4), rd32(hud + 0x24C0),
+                 rd32(hud + 0x170), rd32(hud + 0x198), rd32(hud + 0x1C0), rd32(hud + 0x1E8));
+}
+
+void HudFade2Hook(CPU* c) { EndFades(c->r[0] + HudFades2, 2); }
+
+void FinishHudFades() {
+    // each one's push and add r4, r0, #0x2400, and the limits it stops at
+    if (!HudFade || !HudFade2 || rd32(HudFade) != 0xE92D43F0u || rd32(HudFade + 4) != 0xE2804B09u ||
+        rd32(Rel(0x49BEA4)) != FadeNearOne || rd32(Rel(0x49BEB0)) != FadeNearHalf || rd32(HudFade2) != 0xE92D4FF0u ||
+        rd32(Rel(0x49C138)) != 0xE2804B09u || rd32(Rel(0x49C448)) != FadeNearOne) {
+        std::fprintf(stderr, "msr: HUD fades: not this game's code, left as they are (#118)\n");
+        return;
+    }
+    if (std::getenv("PWR_NO_FADE_FIX")) return;
+    if (rt_add_call_hook(HudFade, HudFadeHook) && rt_add_call_hook(HudFade2, HudFade2Hook))
+        std::fprintf(stderr, "msr: HUD fades end on their values at every frame rate (#118)\n");
+    else std::fprintf(stderr, "msr: HUD fades: no hook left\n");
+}
+
 // The credits: their update (0x262E98, the credits object's method at 0x6CC37C; it scrolls them, frame_rate.h) runs on
 // each frame they show, after the ending, from the menus, or in a state saved during them, and at no other time. While
 // it runs the compositor keeps their touch screen's emblem and shows them out of play (msr_credits_showing,
 // compositor.cpp: in the single view they showed twice; 2026-11-28).
 constexpr GameAddr CreditsUpdate{0x262E98}, CreditsUpdateSlot{0x6CC37C};
 std::atomic<long long> credits_seen_ns{0};   // when the update last ran (steady clock), 0 never
-
-long long SteadyNs() {
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
 
 void CreditsUpdateHook(CPU*) { credits_seen_ns.store(SteadyNs(), std::memory_order_relaxed); }
 
@@ -263,6 +317,7 @@ extern "C" void msr_patches_module_loaded(void) {
     HookNewFileDifficulty();
     WidenPackageHeap();
     ScaleContactMinimum();
+    FinishHudFades();
     WatchCredits();
     msr_draw_lists_install();
     msr_damage_hooks_install();
