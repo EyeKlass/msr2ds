@@ -65,6 +65,7 @@ dump and holds the settings, which are also in an in-game overlay (F1 or Select)
 - Dual-screen handhelds such as the AYN Thor: the bottom screen on the second display (off by default; Android, and Linux in gamescope)
 - Touch controls on phones (Android): a circle pad and buttons on the screen, shown when you touch it; tap the title to start, and the menus' own buttons, files and tabs to use them
 - Sharp interface (off by default): the game's menus, HUD and text with sharp pixels at high resolutions
+- Suit colors: Samus's armor, helmet, visor and arm cannon in the colors you like, for each suit ([Suit colors](#suit-colors))
 - Online co-op for two: see each other, share items and Metroids, fight together ([Online co-op](#online-co-op))
 - Discord Rich Presence: your Discord profile shows the area you're in and the Metroids left (on by default; a switch on the Game tab turns it off)
 - Bug reports from the REPORT tab (in the launcher and in the game's menu), sent to Issues with the log of the session you choose
@@ -533,6 +534,22 @@ Good to know:
 - Each game moves its own enemies, so an enemy can stand somewhere else on your partner's screen.
 - A suit your partner finds is yours as well, and you wear it at once.
 - The map is not shared. Co-op does not work together with Randovania or another mod that changes the game's code.
+
+## Suit colors
+
+**Suit colors** on the Game tab opens a page of its own. In the game it stands at the right, so you see Samus change as you
+choose.
+
+- Pick a suit (LB and RB go through them): the Power, Varia and Gravity Suits and their Fusion versions each have their own
+  colors. The page opens on the one she wears.
+- **Color set** has ready-made looks. Or open a part (the armor, the helmet, the visor and lights, the arm cannon) and pick
+  a color, then tune its hue, saturation and brightness.
+- **Use these for every suit** copies the look to the others, and **Every suit as in the game** undoes it all.
+
+The painted light and shade stay, the gray undersuit too, and the Morph Ball goes with its suit. It works with texture
+packs, and in the cutscenes that show Samus in her suit. The arm cannon's glow keeps the game's colors, which tell the beam.
+A game mod that brings its own suit textures keeps them as they are. In online co-op, your partner's Samus shows in your
+colors on your screen.
 
 ## Extras
 

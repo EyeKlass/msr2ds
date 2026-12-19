@@ -252,6 +252,10 @@ std::condition_variable wake;
 std::unordered_map<u64, Image> images;     // by pack hash
 std::unordered_map<u64, Found> memo;       // texture content -> pack hash
 std::deque<u64> queue;                     // PNGs to decode, or kept pixels to prepare for the GPU again
+// Replacements in the player's suit colors (msr_texture_suit): images of their own, by a key made of the PNG's and the look
+struct Colored { u64 png; int texture; std::array<int, MSR_SUIT_PARTS> rgb; bool stale; };   // stale: another look came since
+std::unordered_map<u64, Colored> colored;
+std::unordered_map<u64, u64> colored_now;  // PNG hash -> its image in the newest look
 std::deque<HashJob> hash_jobs;             // legacy hashes to work out (before the PNGs: they are small)
 // The upload of a replacement, prepared on a worker (2026-11-03): on a Steam Deck the GX thread spent up to 17 ms
 // copying a 4096x4096 PNG into a new staging buffer and 1-5 ms creating its image, a missed frame each time one came in.
@@ -415,6 +419,19 @@ void Trace(u32 w, u32 h, int fmt, u64 hash, u64 key) {
     std::fputc('\n', stderr);
 }
 
+// A suit's replacement in colors the player has since changed again goes, unless a worker has it in hand (lock held)
+void DropColored(u64 key) {
+    const auto it = images.find(key);
+    if (it != images.end()) {
+        Image& image = it->second;
+        if (image.busy) return;   // (dropped by that worker)
+        if (image.staged) { stage_drop(image.staged); staged_bytes -= image.rgba.size(); }
+        if (image.uploaded) { kept.remove(key); kept_bytes -= image.rgba.size(); }
+        images.erase(it);
+    }
+    colored.erase(key);
+}
+
 void Worker() {
     // below the game's threads: a PNG decode is never in a hurry (the game's own texture shows meanwhile)
     k_background_thread();
@@ -443,6 +460,7 @@ void Worker() {
         }
         const u64 key = queue.front();
         queue.pop_front();
+        if (const auto it = colored.find(key); it != colored.end() && it->second.stale) { DropColored(key); continue; }
         Image& image = images[key];   // (elements of an unordered_map stay where they are)
         if (image.state == State::Ready) {   // the pixels kept: their upload prepared again (msr_texture_take)
             // stage_queued stays set until it is done (msr_texture_take waits for it); cleared, this entry is stale
@@ -457,11 +475,16 @@ void Worker() {
             image.stage_queued = false;
             if (staged) { image.staged = staged; staged_bytes += image.rgba.size(); }
             else image.stage_failed = true;
+            if (const auto it = colored.find(key); it != colored.end() && it->second.stale) DropColored(key);
             continue;
         }
         if (image.state != State::Queued) continue;
-        const fs::path path = files[key];
+        const auto suit = colored.find(key);
+        const bool recolor = suit != colored.end();
+        const Colored look = recolor ? suit->second : Colored{};
+        const fs::path path = files[recolor ? look.png : key];
         const bool stage = stage_make && staged_bytes < StageBudget;
+        image.busy = true;
         guard.unlock();
         Image decoded;
         const bool ok = DecodePng(path, decoded);
@@ -470,19 +493,22 @@ void Worker() {
             OriginalSize(path, min_w, min_h);
             if (Shrink(decoded, min_w, min_h, detail_halvings)) shrunk++;
         }
+        if (ok && recolor) msr_suit_recolor(look.texture, look.rgb.data(), decoded.rgba.data(), decoded.w, decoded.h);
         void* staged = ok && stage ? stage_make(decoded.rgba.data(), decoded.w, decoded.h) : nullptr;
         guard.lock();
+        image.busy = false;
         if (ok) {
             image.w = decoded.w;
             image.h = decoded.h;
             image.rgba = std::move(decoded.rgba);
             image.state = State::Ready;
             if (staged) { image.staged = staged; staged_bytes += image.rgba.size(); }
-            loaded++;
+            if (!recolor) loaded++;
         } else {
             image.state = State::Failed;
             if (failed++ < 8) std::fprintf(stderr, "msr: texture %s could not be read\n", Utf8(path).c_str());
         }
+        if (recolor && colored[key].stale) DropColored(key);   // (changed again meanwhile)
     }
 }
 
@@ -664,6 +690,26 @@ extern "C" uint64_t msr_texture_find(const uint8_t* level0, uint32_t w, uint32_t
     memo[seen] = {key, false};
     if (key) Request(key);
     return key;
+}
+
+extern "C" uint64_t msr_texture_suit(uint64_t key, int texture, unsigned look, const int rgb[MSR_SUIT_PARTS]) {
+    std::lock_guard<std::mutex> guard(lock);
+    const u64 wanted = look ? (key ^ (static_cast<u64>(look) << 32 | look) * 0x9E3779B97F4A7C15ull) | 1 : key;
+    if (const auto it = colored_now.find(key); it != colored_now.end() && it->second != wanted) {
+        if (const auto old = colored.find(it->second); old != colored.end()) { old->second.stale = true; DropColored(it->second); }
+        colored_now.erase(key);
+    }
+    if (look && !colored.count(wanted)) {
+        Colored c{key, texture, {}, false};
+        std::copy(rgb, rgb + MSR_SUIT_PARTS, c.rgb.begin());
+        colored[wanted] = c;
+        colored_now[key] = wanted;
+    } else if (look) {
+        colored[wanted].stale = false;   // (these colors again, before they had gone)
+        colored_now[key] = wanted;
+    }
+    Request(wanted);
+    return wanted;
 }
 
 extern "C" void msr_textures_set_stager(void* (*make)(const uint8_t*, uint32_t, uint32_t), void (*drop)(void*)) {

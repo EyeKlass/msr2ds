@@ -32,6 +32,7 @@ void PlayerSettings::Load(const std::string& path) {
     camera_zoom = std::clamp(camera_zoom, CameraZoomMin, CameraZoomMax);
     flag("wide_culling", wide_culling);
     flag("room_fog", room_fog);
+    suit_colors = SuitColors::FromText(file.String("General", "suit_colors", ""));
     number("hud_scale", hud_scale);
     number("hud_opacity", hud_opacity);
     flag("show_minimap", show_minimap);
@@ -116,6 +117,7 @@ void PlayerSettings::Save(const std::string& path) const {
     number("camera_zoom", camera_zoom);
     flag("wide_culling", wide_culling);
     flag("room_fog", room_fog);
+    file.SetString("General", "suit_colors", SuitColors::ToText(suit_colors));
     number("hud_scale", hud_scale);
     number("hud_opacity", hud_opacity);
     flag("show_minimap", show_minimap);

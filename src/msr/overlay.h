@@ -21,6 +21,7 @@
 #include <QString>
 #endif
 #include "msr/overlay_hook.h"
+#include "msr/suit_colors.h"
 
 struct ImGuiContext;
 
@@ -35,6 +36,7 @@ struct PlayerSettings {
     float camera_zoom = 1.f; ///< The view in play: below 1 wider, above 1 closer
     bool wide_culling = true; ///< msr-native: the game draws all of a wider view (Presentation::wide_culling)
     bool room_fog = false; ///< msr-native: black outside the room Samus is in (Presentation::room_fog)
+    SuitColors::Colors suit_colors = SuitColors::GameOwn(); ///< msr-native: Samus's suits in other colors (msr/suit_colors.h)
     float hud_scale = .6f;
     float hud_opacity = 1.f;
     bool show_minimap = true;
@@ -550,6 +552,7 @@ private:
     void DrawControlHints(float width, float height);
     void DrawTouchControls(float width, float height);   ///< msr-native's on-screen touch controls (#110)
     void DrawMenu(float scale, bool appearing);
+    bool DrawSuitColors(PlayerSettings& p, bool in_game, float scale, float label_width, bool fresh);   ///< true: changed
     void DrawHint(float scale, float width, float height);
     void DrawFps(float scale, float width);
     /// One frame of the menu up to ImGui::Render, after the backend's `new_frame`; the backend then draws it.
@@ -582,6 +585,11 @@ private:
     int requested_tab = -1;
     bool was_visible = false;
     float fps = 0.f;
+    // The Suit colors page (the Game tab's): shown in the tab's place, the suit and the part being changed (-1: none open)
+    bool suit_page = false, suit_page_left = false;
+    int suit = 0, suit_part = -1;
+    SuitColors::Hsv suit_hsv;   ///< The open part's sliders: gray and black keep their hue
+    int suit_hsv_rgb = -2;      ///< The color they stand for
     int hint_set = -1;      ///< Control hints shown (or fading out), an index in the hint sets
     float hint_alpha = 0.f;
     std::uint64_t fps_frames = 0; ///< Game frames when the count started

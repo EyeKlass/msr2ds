@@ -807,6 +807,7 @@ static void set_next(void) {
 typedef struct { uint32_t addr, w, h; int fmt, levels; Img im; uint64_t hash; uint32_t hgen, checked_list, used_batch, last_batch;
                  uint64_t rep_key; Img rep; int rep_extra; int find_pending; unsigned dump_gen;
                  double last_ms; uint64_t rep_bytes;   /* when it was last drawn with (tex_trim); the replacement's size */
+                 int suit; unsigned suit_look; int suit_rgb[MSR_SUIT_PARTS]; int rep_again; uint64_t rep_src;   /* suit: one of Samus's suits' (msr/suit_colors.cpp) and the colors it has; rep_again: its replacement waits for new ones, rep_src: where from */
                  int glyph_sheet; unsigned glyph_ver; int gui; } Tex;   /* glyph_sheet: one of the game's face-button icon sheets (msr/glyphs.cpp) */   /* rep: a texture pack's replacement (msr/textures.cpp), rep_extra
                                                                           more mip levels than the game's (its scale, as a power of two) */
 static int tex_lod_extra[3];   /* per unit, for sampler_for: the replacement's extra levels */
@@ -882,6 +883,7 @@ static int tex_upload_(Tex *t) {
         uint32_t *d = dec;
         pica_decode_level(maddr, t->fmt, lw, lh, d);   /* image row j = texture coordinate t; memory rows run top-down */
         if (l == 0 && t->glyph_sheet) msr_glyph_patch(t->glyph_sheet, (uint8_t *)d, lw, lh);   /* the device's face-button icons */
+        if (t->suit_look) msr_suit_recolor(t->suit, t->suit_rgb, (uint8_t *)d, lw, lh);
         if (l == 0) {   /* PWR_VK_DUMPTEX=<hex va>[,<hex va>] or "all": write each upload of that texture (level 0) to tex_<va>_<n>.pam (RGBA, top row = t 1) */
             static char *dl = (char *)1; if (dl == (char *)1) dl = getenv("PWR_VK_DUMPTEX");
             char key[16]; snprintf(key, sizeof key, "%08x", t->addr);
@@ -1161,9 +1163,10 @@ static void tex_replace(Tex *t) {
     BatchSet *bset = &sets[cur_set];
     if (bset->nsbuf == MAX_SBUF) return;   /* this batch has taken enough of them: the next batch */
     /* the face-button icon sheets get the device's icons drawn into their pixels: uploaded here */
-    int r = msr_texture_take(t->rep_key, !t->glyph_sheet, &staged, &px, &rw, &rh);
+    int r = msr_texture_take(t->rep_src, !t->glyph_sheet, &staged, &px, &rw, &rh);
     if (r < 0) { t->rep_key = 0; return; }
     if (r == 0 || !rw || !rh) { stage_drop(staged); return; }
+    if (t->rep.img) { img_retire(&t->rep); memset(&t->rep, 0, sizeof t->rep); g_tex_held_bytes -= t->rep_bytes; g_tex_packed--; t->rep_bytes = 0; }   /* the suit's last colors */
     int extra = 0; while (extra < 6 && (t->w << (extra + 1)) <= rw && (t->h << (extra + 1)) <= rh) extra++;
     uint32_t levels = 1; while ((int)levels < t->levels + extra && (rw >> levels) >= 1 && (rh >> levels) >= 1) levels++;
     VkBuffer ub; VkDeviceSize off = 0;
@@ -1189,7 +1192,7 @@ static void tex_replace(Tex *t) {
         memcpy(dst, px, (size_t)n);
         if (t->glyph_sheet) msr_glyph_patch(t->glyph_sheet, dst, rw, rh);   /* the device's face-button icons, at the pack's size */
     }
-    msr_texture_done(t->rep_key);
+    msr_texture_done(t->rep_src); t->rep_again = 0;
     to_general(cb_up, t->rep.img, VK_IMAGE_ASPECT_COLOR_BIT);
     VkBufferImageCopy cp = { .bufferOffset = off, .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageExtent = { rw, rh, 1 } };
     vkCmdCopyBufferToImage(cb_up, ub, t->rep.img, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
@@ -1255,7 +1258,7 @@ static VkImageView tex_get_(int unit, int *full) {
     wb_complete_range(addr, addr + size, NULL);   /* a target drawn in an earlier batch, or a GPU copy put off: its bytes are the texture's */
     Tex *t = NULL;
     for (int i = 0; i < ntex; i++) if (texs[i].addr == addr && texs[i].w == w && texs[i].h == h && texs[i].fmt == fmt && texs[i].levels == levels) { t = &texs[i]; break; }
-    int need = 0;
+    int need = 0, again = 0;   /* again: the same bytes in other colors */
     if (!t) {
         if (ntex == cap_tex) { cap_tex = cap_tex ? cap_tex * 2 : 256; texs = realloc(texs, (size_t)cap_tex * sizeof *texs); }
         t = &texs[ntex++]; memset(t, 0, sizeof *t);
@@ -1283,7 +1286,21 @@ static VkImageView tex_get_(int unit, int *full) {
             to_general(cb_up, t->im.img, VK_IMAGE_ASPECT_COLOR_BIT);
         }
     }
+    if (t->suit && !need) {   /* the player's suit colors: changed, so drawn with again (a pack's replacement stays until its new one is there) */
+        int rgb[MSR_SUIT_PARTS]; const unsigned look = msr_suit_look(t->suit, rgb);
+        if (look != t->suit_look) {
+            t->suit_look = look; memcpy(t->suit_rgb, rgb, sizeof rgb); again = 1;
+            if (t->used_batch == batch_no) {
+                img_retire(&t->im);
+                img_create_mip(&t->im, w, h, (uint32_t)levels, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+                to_general(cb_up, t->im.img, VK_IMAGE_ASPECT_COLOR_BIT);
+            }
+            if (t->rep_key) { t->rep_src = msr_texture_suit(t->rep_key, t->suit, look, rgb); t->rep_again = 1; }
+        }
+    }
+    const uint64_t had_key = need ? 0 : t->rep_key;
     if (need) {   /* new bytes: a texture pack may replace them (looked up by their hash, msr/textures.cpp) */
+        t->suit = msr_suit_texture(g_mem + addr, w, h, fmt); msr_suit_at(R(addrr[unit]), t->suit); t->suit_look = t->suit ? msr_suit_look(t->suit, t->suit_rgb) : 0; t->rep_again = 0;
         t->glyph_sheet = msr_glyph_sheet(g_mem + addr, w, h, fmt); t->glyph_ver = msr_glyph_version();
         t->gui = -1;   /* (worked out below, once the interface's atlases are read) */
         static int ptrace = -1; if (ptrace < 0) ptrace = getenv("PWR_TEXPACK_TRACE") != NULL;
@@ -1294,11 +1311,12 @@ static VkImageView tex_get_(int unit, int *full) {
         t->rep_key = msr_textures_active() ? msr_texture_find(g_mem + addr, w, h, fmt, t->hash, &t->find_pending) : 0;
     } else if (t->find_pending)   /* a pack worker works out its hash: asked again (the game's texture shows meanwhile) */
         t->rep_key = msr_texture_find(g_mem + addr, w, h, fmt, t->hash, &t->find_pending);
+    if (t->rep_key != had_key) t->rep_src = t->suit ? msr_texture_suit(t->rep_key, t->suit, t->suit_look, t->suit_rgb) : t->rep_key;
     if (g_msr_dump_gen && (need || t->dump_gen != g_msr_dump_gen)) {   /* "Dump game textures": offered once (msr/textures.cpp) */
         t->dump_gen = g_msr_dump_gen; msr_texture_dump(g_mem + addr, w, h, fmt, t->hash);
     }
-    if (need && tex_upload(t)) { t->checked_list = 0; t->hash = 0; t->hgen = 0; *full = 1; return NULL; }   /* hash 0: re-upload after the flush */
-    if (t->rep_key && !t->rep.img) tex_replace(t);
+    if ((need || again) && tex_upload(t)) { t->checked_list = 0; t->hash = 0; t->hgen = 0; *full = 1; return NULL; }   /* hash 0: re-upload after the flush */
+    if (t->rep_key && (!t->rep.img || t->rep_again)) tex_replace(t);
     t->used_batch = t->last_batch = batch_no; t->last_ms = tex_now;
     if (t->gui < 0 && (t->gui = msr_gui_texture(g_mem + addr, w, h, fmt)) > 0) {   /* (the log: once each) */
         static uint32_t told[8]; static int ntold; int seen = 0;
@@ -2732,7 +2750,7 @@ static void pica_vk_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
             }
             lf[96] = f24(R(0x04D)); lf[97] = f24(R(0x04E)); lf[98] = lf[99] = 0;
         }
-        bloom_scale(fsu);
+        bloom_scale(fsu); msr_suit_glow(fsu);
         int same_batch = recording && last_ubatch == batch_no;
         int vs_new = gpu && !(same_batch && last_vsoff != UINT64_MAX && !memcmp(vsu, last_vsu, sizeof vsu));
         int fs_new = !(same_batch && last_uoff != UINT64_MAX && !memcmp(fsu, last_fsu, sizeof fsu));

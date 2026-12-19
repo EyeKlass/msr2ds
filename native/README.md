@@ -413,6 +413,14 @@ tests). Tested on Windows with an RTX 5090 at 1x-10x internal resolution (4K = 9
   thread (`kernel.c` `sched_prio`; saved in bit 8 of a state's thread priority): it runs whenever they all wait. Tested
   with Randovania's protocol from a script (handshake, its first query, a 3983-byte request, reconnects, polling
   through two quick loads): answers in ~16 ms, 60 FPS throughout.
+- Suit colors (2026-12-18): `runtime/msr/suit_colors.cpp` (the suits, parts and sets: `src/msr/suit_colors.h`; the page:
+  `overlay.cpp` `DrawSuitColors`). The suits' 21 diffuse textures are known by their bytes (CityHash64 of level 0, the same
+  in the three releases). Both renderers recolor them as they upload (`Tex.suit`, `suit_look`: the colors it has) and again
+  when the colors change; a pack's replacement is an image of its own made on the pack's workers (`msr_texture_suit`), the
+  last one shown until it is there. A texel's part comes from its hue, and near two parts' hues from the texels around it.
+  The visor and the lights also glow: a constant in the last combiner stage, laid over where the suit's second texture
+  (`samus..._a`) has green, changed in each draw's copy of the registers (`msr_suit_glow`). The cannon's constant is the
+  beam's and stays.
 - Online co-op (2026-12-17): two players, each in their own game, in one world. `coop.cpp` runs it once a frame on the
   game's thread; `coop_game.cpp` is its way into the game (calls, Lua, actors by name).
   - The partner (`coop_partner.cpp`): an actor of Samus's own class, made as a spawn point makes one, with everything but

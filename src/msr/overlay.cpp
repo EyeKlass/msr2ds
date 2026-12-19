@@ -568,6 +568,7 @@ void PlayerSettings::Publish() const {
     P::zoom = s.camera_zoom;
     P::wide_culling = s.wide_culling;
     P::room_fog = s.room_fog;
+    for (int i = 0; i < SuitColors::ColorCount; ++i) P::suit_colors[i] = s.suit_colors[i] + 1;
     P::hud_scale = s.hud_scale;
     P::hud_opacity = s.hud_opacity;
     P::show_minimap = s.show_minimap;
@@ -1516,12 +1517,11 @@ void Overlay::DrawMenu(float scale, bool appearing) {
     // A ninth, CO-OP, with it.
     const int TabCount = l.report_tab ? 9 : 8;   // (CO-OP before REPORT, as in the other 3DS ports: 2026-12-17)
     if (tab >= TabCount) tab = 0;
-    if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_PageUp, false)) {
-        requested_tab = (tab + TabCount - 1) % TabCount;
-    }
-    if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_PageDown, false)) {
-        requested_tab = (tab + 1) % TabCount;
-    }
+    const int step = (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_PageDown, false)) -
+                     (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_PageUp, false));
+    if (suit_page && ImGui::IsAnyItemActive()) {   // (a slider held: they are its fine and coarse steps)
+    } else if (step && suit_page) suit = (suit + SuitColors::SuitCount + step) % SuitColors::SuitCount;   // (that page's: the suits)
+    else if (step) requested_tab = (tab + TabCount + step) % TabCount;
 
     // The menu fades in and rises a little as it opens (0.18 s), the view behind it dimmed (Theme).
     static double opened_at = 0.0;
@@ -1541,11 +1541,17 @@ void Overlay::DrawMenu(float scale, bool appearing) {
         back->AddRectFilledMultiColor({0.f, y}, {d.x, y + band}, lit, lit, clear, clear);
         back->AddLine({0.f, y}, {d.x, y}, IM_COL32(80, 220, 255, 28), 1.f);
     } else {
-        back->AddRectFilled({0.f, 0.f}, io.DisplaySize, IM_COL32(0, 4, 12, static_cast<int>(120.f * ease)));
+        if (!suit_page || tab != 0)   // (her colors as they are)
+            back->AddRectFilled({0.f, 0.f}, io.DisplaySize, IM_COL32(0, 4, 12, static_cast<int>(120.f * ease)));
     }
 
-    const ImVec2 size{780.f * scale, 700.f * scale};   // (the header and the tabs: 60 more than before)
-    ImGui::SetNextWindowPos({io.DisplaySize.x * .5f, io.DisplaySize.y * .5f + (1.f - ease) * 16.f * scale},
+    // The Suit colors page stands in the menu's place; in the game it is narrower and at the right, Samus in view beside it
+    if (appearing || tab != 0 || requested_tab > 0) suit_page = false;
+    const bool beside = suit_page && !l.active;
+    const float docked = std::min(560.f * scale, io.DisplaySize.x * .42f);
+    const ImVec2 size{beside ? docked : 780.f * scale, 700.f * scale};   // (the header and the tabs: 60 more than before)
+    ImGui::SetNextWindowPos({beside ? io.DisplaySize.x - docked * .5f - 22.f * scale : io.DisplaySize.x * .5f,
+                             io.DisplaySize.y * .5f + (1.f - ease) * 16.f * scale},
                             ImGuiCond_Always, {.5f, .5f});
     ImGui::SetNextWindowSize(size, ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ease);
@@ -1568,9 +1574,10 @@ void Overlay::DrawMenu(float scale, bool appearing) {
         const float title = Theme::Text(draw, Theme::title_font, 32.f * scale, {a.x + pad.x + 6.f * scale, mid},
                                         Theme::Fade(Theme::Cyan, ease), "METROID", 5.f * scale,
                                         Theme::Fade(Theme::Cyan, .14f * ease));
-        Theme::Text(draw, Theme::title_font, 17.f * scale, {a.x + pad.x + 6.f * scale + title + 16.f * scale, mid + 4.f * scale},
-                    Theme::Fade(Theme::TextDim, ease), "SAMUS RETURNS", 4.f * scale);
-        const char* page = l.active ? "LAUNCHER" : "SETTINGS";
+        if (!beside)
+            Theme::Text(draw, Theme::title_font, 17.f * scale, {a.x + pad.x + 6.f * scale + title + 16.f * scale, mid + 4.f * scale},
+                        Theme::Fade(Theme::TextDim, ease), "SAMUS RETURNS", 4.f * scale);
+        const char* page = suit_page ? "SUIT COLORS" : l.active ? "LAUNCHER" : "SETTINGS";
         const float page_w = Theme::Measure(Theme::title_font, 15.f * scale, page, 3.f * scale);
         Theme::Text(draw, Theme::title_font, 15.f * scale, {b.x - pad.x - page_w, mid + 4.f * scale},
                     Theme::Fade(Theme::Orange, .85f * ease), page, 3.f * scale);
@@ -1590,7 +1597,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
     // The pages' tabs: a strip of their names in capitals, the page shown lit with an orange bar under it. LB / RB,
     // PageUp / PageDown (above) or a click change it; focus stays in the page.
     if (requested_tab >= 0) tab = requested_tab;
-    {
+    if (!suit_page) {
         static constexpr const char* names[9] = {"GAME", "CO-OP", "DISPLAY", "HUD", "CONTROLS", "MODS", "TEXTURES", "CHEATS", "REPORT"};
         ImDrawList* draw = ImGui::GetWindowDrawList();
         float px = 17.f * scale, track = 2.5f * scale;
@@ -1636,8 +1643,10 @@ void Overlay::DrawMenu(float scale, bool appearing) {
     // A page newly shown (the menu opened, or another tab) focuses the row it names (default_focus). Opening the menu
     // starts its navigation; another tab moves the focus there itself (ImGui kept it near the old page's focused row).
     static int shown_tab = -1;
-    const bool fresh = appearing || shown_tab != tab;
-    shown_tab = tab;
+    const int showing = suit_page ? 100 : tab;
+    const bool fresh = appearing || shown_tab != showing;
+    shown_tab = showing;
+    const bool from_suits = std::exchange(suit_page_left, false);   // (back from that page: its button gets the focus)
     if (fresh && !appearing) ImGui::NavMoveRequestCancel();   // (ImGui's own PageUp / PageDown: a page up or down)
     const auto tab_item = [&](const char*, int index) {
         if (index != tab) return false;
@@ -1697,12 +1706,16 @@ void Overlay::DrawMenu(float scale, bool appearing) {
         const auto default_focus = [&] {
             if (appearing) {
                 ImGui::SetItemDefaultFocus();
-            } else if (fresh) {   // (near the page's top, where tab_item scrolled it)
+            } else if (fresh && !from_suits) {   // (near the page's top, where tab_item scrolled it)
                 ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
                 ImGui::SetNavCursorVisible(true);
             }
         };
-        if (tab_item("Game", 0)) {
+        if (suit_page) {
+            tab_item("Suit colors", 0);
+            player_changed |= DrawSuitColors(p, !l.active, scale, label_width, fresh);
+            end_tab_item();
+        } else if (tab_item("Game", 0)) {
             if (l.active) {
                 DrawLauncher(l, label_width, default_focus, [&] {
                     original_row();
@@ -1753,6 +1766,21 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                 player_changed |= OnOff("##fusionsuit", &p.fusion_suit);
                 Note("Fusion Mode: chosen when a game starts. The suit switches at once.");
             }
+#ifdef MSR_NATIVE
+            row("Suit colors");
+            if (ImGui::Button(p.suit_colors == SuitColors::GameOwn() ? "Change...##suitcolors" : "Changed: edit...##suitcolors", {-FLT_MIN, 0.f})) {
+                suit_page = true;
+                suit_part = -1;
+                const int worn = Presentation::suit_worn.load(std::memory_order_relaxed);
+                suit = !l.active && worn >= 0 ? worn : p.fusion_suit ? static_cast<int>(SuitColors::FusionPower) : static_cast<int>(SuitColors::Power);
+            }
+            if (from_suits) {
+                ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+                ImGui::SetNavCursorVisible(true);
+                ImGui::SetScrollHereY(.5f);
+            }
+            Note("Samus's armor, helmet, visor and arm cannon in the colors you like, each suit its own.");
+#endif
 #if defined(MSR_NATIVE) && !defined(__ANDROID__)
             // msr-native: Discord Rich Presence (runtime/msr/discord.cpp), on and off at once
             row("Discord Rich Presence");
@@ -2330,7 +2358,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                     Theme::Fade(Theme::Cyan, .45f * ease));
         ImGui::Dummy({0.f, 1.f});
     }
-    const std::string help = ButtonGlyphs::Keys(l.active ? "{Choose} choose     {Tabs} tabs"
+    const std::string help = ButtonGlyphs::Keys(suit_page ? "{Choose} choose     {Back} back     {Tabs} suits" : l.active ? "{Choose} choose     {Tabs} tabs"
                                                          : "{Choose} choose     {Back} back     {Tabs} tabs     {Close} close");
 #ifdef __ANDROID__
     const char* const touch_help = l.active ? "Tap a tab or a row, drag to scroll" : "Tap a tab or a row, drag to scroll, Back closes";
@@ -2381,11 +2409,187 @@ void Overlay::DrawMenu(float scale, bool appearing) {
     }
 
     // Back out of the menu with B (the bottom face button) or Escape when nothing is being edited.
-    if (!ImGui::IsAnyItemActive() && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) ||
-                                      ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
-                                      ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false))) {
+    // From the Suit colors page it goes to the Game tab; there a slider or a list that the press left stays on the page.
+    static bool editing = false;   // (as the last frame ended)
+    const bool go_back = ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    if (suit_page && go_back) {
+        if (!editing && !ImGui::IsAnyItemActive()) { suit_page = false; suit_page_left = true; }
+    } else if (!ImGui::IsAnyItemActive() && (go_back || ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false))) {
         SetVisible(false);
     }
+    editing = ImGui::IsAnyItemActive() || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+}
+
+namespace {
+ImU32 Solid(int rgb) { return IM_COL32(rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255, 255); }
+
+/// A slider over 0..1, shown as 0..`most`, with what it gives along its foot: `at`, a color for each place.
+bool ColorSlider(const char* id, float* value, int most, const char* format, float scale, const std::function<ImU32(float)>& at) {
+    int shown = static_cast<int>(std::lround(*value * static_cast<float>(most)));
+    const bool changed = ImGui::SliderInt(id, &shown, 0, most, format);
+    if (changed) *value = static_cast<float>(shown) / static_cast<float>(most);
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    const float top = b.y - 6.f * scale;
+    constexpr int Steps = 18;
+    for (int i = 0; i < Steps; ++i) {
+        const float u = static_cast<float>(i) / Steps, v = static_cast<float>(i + 1) / Steps;
+        const ImU32 left = at(u), right = at(v);
+        ImGui::GetWindowDrawList()->AddRectFilledMultiColor({a.x + (b.x - a.x) * u, top}, {a.x + (b.x - a.x) * v, b.y}, left, right, right, left);
+    }
+    return changed;
+}
+} // namespace
+
+/// Samus's suits in other colors (msr/suit_colors.h): a suit, a ready-made set or a color for each of its parts. The game
+/// shows them as they change.
+bool Overlay::DrawSuitColors(PlayerSettings& p, bool in_game, float scale, float label_width, bool fresh) {
+    namespace C = SuitColors;
+    const auto row = [&](const char* label) {
+        Label(label, label_width);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+    };
+    bool changed = false;
+    suit = std::clamp(suit, 0, static_cast<int>(C::SuitCount) - 1);
+    int* const colors = &p.suit_colors[suit * C::PartCount];
+    std::array<int, C::PartCount> own;
+    for (int i = 0; i < C::PartCount; ++i) own[i] = C::ShownColor(suit, i);
+
+    row("Suit");
+    if (ImGui::Combo("##suit", &suit, C::SuitNames.data(), static_cast<int>(C::SuitNames.size()))) return false;   // (its rows: the next frame)
+    if (fresh) {
+        ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+        ImGui::SetNavCursorVisible(true);
+    }
+    const int worn = Presentation::suit_worn.load(std::memory_order_relaxed);
+    if (in_game && worn >= 0 && worn != suit) {
+        Note((std::string("Samus wears the ") + C::SuitNames[worn] + " now: this suit's colors show once she wears it.").c_str());
+    }
+
+    row("Color set");
+    const auto is_set = [&](const C::Preset& set) {
+        for (int i = 0; i < C::PartCount; ++i)
+            if (C::PartName(suit, i) && colors[i] != set.colors[i]) return false;
+        return true;
+    };
+    const auto set = std::find_if(C::Presets.begin(), C::Presets.end(), is_set);
+    if (ImGui::BeginCombo("##colorset", set != C::Presets.end() ? set->name : "Your own")) {
+        for (const auto& choice : C::Presets) {
+            const bool selected = set != C::Presets.end() && &choice == &*set;
+            ImGui::PushID(choice.name);
+            if (ImGui::Selectable(choice.name, selected)) {
+                for (int i = 0; i < C::PartCount; ++i) colors[i] = C::PartName(suit, i) ? choice.colors[i] : -1;
+                changed = true;
+            }
+            // what it looks like, at the line's right end
+            const ImVec2 b = ImGui::GetItemRectMax();
+            const float h = b.y - ImGui::GetItemRectMin().y, s = h * .62f;
+            float x = b.x - s - 6.f * scale;
+            for (int i = C::PartCount; i-- > 0;) {
+                if (!C::PartName(suit, i)) continue;
+                const int rgb = choice.colors[i] >= 0 ? choice.colors[i] : own[i];
+                ImGui::GetWindowDrawList()->AddRectFilled({x, b.y - (h + s) * .5f}, {x + s, b.y - (h - s) * .5f}, Solid(rgb), 2.f * scale);
+                x -= s + 4.f * scale;
+            }
+            if (selected) ImGui::SetItemDefaultFocus();
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+
+    ImGui::Spacing();
+    for (int part = 0; part < C::PartCount; ++part) {
+        const char* const name = C::PartName(suit, part);
+        if (!name) continue;
+        ImGui::PushID(part);
+        int& color = colors[part];
+        const int shown = color >= 0 ? color : own[part];
+        row(name);
+        if (ImGui::Button("##part", {-FLT_MIN, 0.f})) suit_part = suit_part == part ? -1 : part;
+        const bool open = suit_part == part;
+        {   // the button: the color, its name, an arrow
+            const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+            const float h = b.y - a.y, in = h * .2f;
+            ImDrawList* draw = ImGui::GetWindowDrawList();
+            draw->AddRectFilled({a.x + in, a.y + in}, {a.x + in + h * 1.5f, b.y - in}, Solid(shown), 2.f * scale);
+            draw->AddRect({a.x + in, a.y + in}, {a.x + in + h * 1.5f, b.y - in}, IM_COL32(255, 255, 255, 70), 2.f * scale);
+            char text[24];
+            if (color >= 0) std::snprintf(text, sizeof text, "#%06X", static_cast<unsigned>(color));
+            else std::snprintf(text, sizeof text, "The game's");
+            draw->AddText({a.x + h * 1.5f + in * 3.f, a.y + ImGui::GetStyle().FramePadding.y}, ImGui::GetColorU32(ImGuiCol_Text), text);
+            const float px = ImGui::GetFontSize();
+            ImGui::RenderArrow(draw, {b.x - px * 1.4f, a.y + (h - px) * .5f}, ImGui::GetColorU32(ImGuiCol_Text), open ? ImGuiDir_Down : ImGuiDir_Right);
+        }
+        if (open) {
+            static constexpr std::array<int, 16> Palette{0xC81E1E, 0xE0641E, 0xE0B41E, 0x6EBE28, 0x148C3C, 0x1EAAA0, 0x28A0E6, 0x1E50C8,
+                                                         0x6428BE, 0xB428B4, 0xF078AA, 0x7A4A28, 0xF0F4F8, 0x9AA0AA, 0x464B55, 0x14161A};
+            const float gap = 5.f * scale, w = (ImGui::GetContentRegionAvail().x - 7.f * gap) / 8.f, h = ImGui::GetFrameHeight() * .85f;
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {gap, gap});
+            for (int i = 0; i < static_cast<int>(Palette.size()); ++i) {
+                if (i % 8) ImGui::SameLine();
+                ImGui::PushID(i);
+                const ImVec4 c = ImGui::ColorConvertU32ToFloat4(Solid(Palette[i]));
+                ImGui::PushStyleColor(ImGuiCol_Button, c);
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, c);
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, c);
+                if (ImGui::Button("##pick", {w, h})) { color = Palette[i]; changed = true; }
+                ImGui::PopStyleColor(3);
+                if (color == Palette[i]) {
+                    ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), Theme::Orange, 2.f * scale, 0, 2.f * scale);
+                }
+                ImGui::PopID();
+            }
+            ImGui::PopStyleVar();
+            const int now = color >= 0 ? color : own[part];
+            if (suit_hsv_rgb != now) {
+                suit_hsv = C::ToHsv(now);
+                suit_hsv_rgb = now;
+            }
+            C::Hsv& c = suit_hsv;
+            float turn = c.h / 360.f;
+            bool moved = false;
+            row("Hue");
+            if (ColorSlider("##hue", &turn, 360, "%d\xC2\xB0", scale, [](float u) { return Solid(C::ToRgb({std::min(u * 360.f, 359.9f), .85f, .95f})); })) {
+                c.h = std::min(turn * 360.f, 359.9f);
+                moved = true;
+            }
+            row("Saturation");
+            moved |= ColorSlider("##saturation", &c.s, 100, "%d%%", scale, [&](float u) { return Solid(C::ToRgb({c.h, u, std::max(c.v, .4f)})); });
+            row("Brightness");
+            moved |= ColorSlider("##brightness", &c.v, 100, "%d%%", scale, [&](float u) { return Solid(C::ToRgb({c.h, c.s, u})); });
+            if (moved) {
+                color = suit_hsv_rgb = C::ToRgb(c);
+                changed = true;
+            }
+            if (color >= 0 && ImGui::Button("The game's color", {-FLT_MIN, 0.f})) {
+                color = -1;
+                changed = true;
+            }
+            ImGui::Spacing();
+        }
+        ImGui::PopID();
+    }
+
+    ImGui::Spacing();
+    const bool any = std::any_of(colors, colors + C::PartCount, [](int c) { return c >= 0; });
+    if (any && ImGui::Button("Use these for every suit", {-FLT_MIN, 0.f})) {
+        for (int s = 0; s < C::SuitCount; ++s)
+            for (int i = 0; i < C::PartCount; ++i) {
+                if (s == suit || !C::PartName(s, i)) continue;
+                // (no second color here: the ready-made set's, else the armor's)
+                p.suit_colors[s * C::PartCount + i] = C::PartName(suit, i) ? colors[i] : set != C::Presets.end() ? set->colors[i] : colors[C::Armor];
+            }
+        changed = true;
+    }
+    if (p.suit_colors != C::GameOwn() && ImGui::Button("Every suit as in the game", {-FLT_MIN, 0.f})) {
+        p.suit_colors = C::GameOwn();
+        changed = true;
+    }
+    if (ImGui::Button("Back", {-FLT_MIN, 0.f})) {
+        suit_page = false;
+        suit_page_left = true;
+    }
+    Note("The Morph Ball goes with its suit. In online co-op your partner's Samus shows in these colors on your screen; they see their own.");
+    return changed;
 }
 
 void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
