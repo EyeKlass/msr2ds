@@ -9,8 +9,10 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include "msr/suit_colors.h"
 
 namespace MSR::Presentation {
 
@@ -84,6 +86,10 @@ inline std::atomic<bool> wide_culling{true};
 /// msr-native: what lies outside the room Samus is in covered in black, where a wider view or the
 /// zoom shows past its edges (room_fog.cpp, #122).
 inline std::atomic<bool> room_fog{false};
+/// Samus's suit colors the player chose (msr/suit_colors.h: [suit * PartCount + part]), each 0xRRGGBB + 1; 0 the game's own
+inline std::array<std::atomic<int>, SuitColors::ColorCount> suit_colors{};
+/// The suit drawn last (SuitColors::Suit), for the menu's page to open on; -1 none yet
+inline std::atomic<int> suit_worn{-1};
 
 /// HUD element size relative to the game's own pixels (1 = same size as on the 3DS).
 inline std::atomic<float> hud_scale{.6f};
