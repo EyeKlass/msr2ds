@@ -15,6 +15,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include "coop_menu.h"
 #include "ini.h"
 #include "mods.h"
 #include "msr.h"
@@ -795,13 +796,20 @@ extern "C" void msr_overlay_frame(void) {
             NativeMods::OpenFolder(folder);
             break;
         }
+        case Kind::CoopLocalStop: local_stop(); break;
+        case Kind::CoopLocalScreen: coop_menu_local_screen(action.value); break;
+        case Kind::CoopLocalKeyboard: coop_menu_local_keyboard(action.value != 0); break;
+        case Kind::CoopLocalSwap: local_swap(); break;
+        case Kind::CoopLocalBring: local_bring(); break;
         case Kind::Restart:
             msr_settings_save();
+            if (local_role() == LOCAL_PLAYER2) { local_stop(); break; }   // (player 2's menu: they leave; player 1's game goes on)
             main_exit(MSR_EXIT_RESTART);
             break;
         case Kind::QuitToLauncher:   // (shown only in a game started without the launcher: launcher.cpp opens it)
             if (launcher_mode) break;
             msr_settings_save();
+            if (local_role() == LOCAL_PLAYER2) { local_stop(); break; }
             main_exit(MSR_EXIT_LAUNCHER);
             break;
         case Kind::LauncherPlay:
@@ -845,6 +853,7 @@ extern "C" void msr_overlay_frame(void) {
         case Kind::CoopName:
         case Kind::CoopBrowse:
         case Kind::CoopJoinAny:
+        case Kind::CoopLocal:
             msr_launcher_action(static_cast<int>(action.kind), action.text.c_str());
             break;
         case Kind::Quit:
@@ -853,6 +862,7 @@ extern "C" void msr_overlay_frame(void) {
                 break;
             }
             msr_settings_save();
+            if (local_role() == LOCAL_PLAYER2) { local_stop(); break; }
             main_exit(0);
             break;
         case Kind::Bind:

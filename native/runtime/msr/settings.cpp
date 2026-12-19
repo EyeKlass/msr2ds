@@ -209,6 +209,11 @@ extern "C" void msr_settings_coop(int on) {
     MSR::Presentation::coop.store(on != 0, std::memory_order_relaxed);
     MSR::GetOverlay().GetPlayerSettings().Publish();
 }
+// Local co-op (video.c): the window is two players' views now, or one again
+extern "C" void video_split_changed(int on) {
+    MSR::Presentation::split.store(on != 0, std::memory_order_relaxed);
+    msr_settings_coop(on);
+}
 extern "C" int msr_settings_aspect_4_3(void) {
     return MSR::GetOverlay().GetPlayerSettings().AsPlayed().aspect_4_3;
 }

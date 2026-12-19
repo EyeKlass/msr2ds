@@ -390,6 +390,8 @@ static int fd_useful(int fd) {
 }
 #endif
 
+static char g_suffix[24];
+void log_name_suffix(const char *suffix) { snprintf(g_suffix, sizeof g_suffix, "%s", suffix); }
 int log_start(const char *dir) {
     if (g_on) return 0;
     g_t0 = mono_s();
@@ -405,8 +407,8 @@ int log_start(const char *dir) {
     prune(dir, LOG_KEEP - 1);
     const time_t now = time(NULL);
     for (int i = 1; i < 10; i++) {   /* two starts in the same second: _2, _3... */
-        char suffix[8] = "";
-        if (i > 1) snprintf(suffix, sizeof suffix, "_%d", i);
+        char suffix[40]; snprintf(suffix, sizeof suffix, "%s", g_suffix);
+        if (i > 1) snprintf(suffix, sizeof suffix, "_%d%s", i, g_suffix);
         stamp_name(g_path, sizeof g_path, now, dir, suffix);
 #ifdef _WIN32
         g_file = CreateFileA(g_path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, CREATE_NEW,

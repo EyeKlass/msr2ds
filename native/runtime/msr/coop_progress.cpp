@@ -506,6 +506,14 @@ void Meet(CPU* c) {
     }
     LearnNames(0);
     known = Shared(store);
+    if (coop_net_local()) {   // player 2 on this computer has no save of their own: the maps too, as far as player 1 knows them
+        std::string maps(1, static_cast<char>(MapsMessage));
+        for (const auto& [key, value] : store) {
+            if (value.type != 'c' || !Known().areas.count(key.section)) continue;
+            PutU32(maps, key.section); PutU32(maps, key.name); PutString(maps, value.bytes);
+        }
+        coop_net_say(maps);
+    }
     std::string message(1, static_cast<char>(WorldMessage));
     PutU32(message, static_cast<u32>(known.size()));
     for (const auto& [key, value] : known) {
@@ -524,6 +532,27 @@ void Meet(CPU* c) {
     counted.clear();
     synced = true;
     Note("your partner joined your game");
+}
+
+// (before the world: the level loaded after that shows them)
+void TakeMaps(CPU* c, Reader& in) {
+    if (!coop_net_local()) return;
+    const Store store = ReadStore(0);
+    int taken = 0;
+    while (!in.bad && in.at < in.in.size()) {
+        Key key{};
+        key.section = in.U32(); key.name = in.U32();
+        const std::string bytes = in.String(0x4000);
+        const auto it = in.bad ? store.end() : store.find(key);
+        if (in.bad || bytes.empty() || (it != store.end() && (it->second.type != 'c' || it->second.bytes.size() != bytes.size()))) continue;
+        WriteStore(c, key, {'c', bytes});
+        ++taken;
+    }
+    const u32 game = Valid(GamePointer) ? rd32(GamePointer) : 0, handle = Valid(game + GameHud) ? rd32(game + GameHud) : 0;
+    const u32 hud = Valid(handle + 8) ? rd32(handle + 8) : 0;
+    const u32 minimap = Valid(hud) && u32{MinimapOf} && u32{MapsRead} ? CallGame(c, MinimapOf, {{hud}, {}}) : 0;
+    if (Valid(minimap)) CallGame(c, MapsRead, {{minimap, StoreAt(0)}, {}});
+    std::fprintf(stderr, "coop: player 1's maps: %d taken%s\n", taken, Valid(minimap) ? "" : ", no minimap to show them");
 }
 
 void TakeWorld(CPU* c, Reader& in, const std::string& area) {
@@ -553,6 +582,19 @@ void TakeWorld(CPU* c, Reader& in, const std::string& area) {
 void ProgressStart(bool host) { hosting = host; Known(); }
 
 void ProgressReset() { fresh = true; synced = false; }
+bool ProgressSynced() { return synced; }
+
+bool ProgressCheckpoint(std::string& area, std::string& start) {
+    const Store store = ReadStore(0);
+    const u32 mine = NameHash("PLAYER");
+    const auto text = [&](const char* name) {
+        const auto it = store.find({mine, NameHash(name)});
+        return it == store.end() ? std::string() : it->second.bytes.substr(0, it->second.bytes.find('\0'));
+    };
+    area = text("ScenarioID");
+    start = text("StartPoint");
+    return !area.empty() && !start.empty();
+}
 
 bool ProgressTick(CPU* c, const std::string& area, bool playing) {
     if (!coop_net_linked()) return false;
@@ -589,6 +631,7 @@ void ProgressMessage(CPU* c, const std::string& message, const std::string& area
             break;
         }
         case WorldMessage: TakeWorld(c, in, area); break;
+        case MapsMessage: TakeMaps(c, in); break;
         case NewsMessage:
             if (!synced) break;   // (its world comes first)
             LookForChanges(c, area);

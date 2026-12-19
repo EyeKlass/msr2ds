@@ -464,7 +464,8 @@ void FoesTick(CPU* c, u32 layer, const std::string& area, bool with_partner) {
         if (k_abandoned()) return;
     }
     if (now >= next_send) {
-        next_send = std::max(next_send + SendEvery, now - SendEvery);
+        const double every = coop_net_local() ? SendEvery / 2 : SendEvery;   // (on one computer the enemies show sooner: Late in coop_partner.cpp)
+        next_send = std::max(next_send + every, now - every);
         Send(sending);
     }
 }

@@ -17,8 +17,10 @@
 //                            $text (an interned string's pointer), &text (the address of one), *address (a word there)
 //   peek <address> [words], poke <address> <word>
 //   enemies, foes, actors    the area's enemies with their life; who drives which (coop_foes.cpp); everything in the level
+//   local start|stop|swap|bring|side|top|keyboard   the CO-OP tab's buttons for local co-op
 //   store [which]            the game's store of lasting progress (coop_progress.cpp), or the checkpoint's 1, the save's 2
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
@@ -27,6 +29,9 @@
 #include "coop_game.h"
 #include "coop_net.h"
 #include "coop_menu.h"
+#include "../local_coop.h"
+
+extern "C" void dsp_set_share(float share);   // dsp.c: of the volume the player chose
 
 using namespace coop;
 
@@ -53,6 +58,18 @@ std::string RunLine(CPU* c, const std::string& line) {
     if (verb == "enemies") return EnemyText();
     if (verb == "foes") return FoeText();
     if (verb == "actors") return ActorText();
+    if (verb == "local") {   // the CO-OP tab's buttons for local co-op
+        std::string what;
+        in >> what;
+        if (what == "start") local_start();
+        if (what == "stop") local_stop();
+        if (what == "swap") local_swap();
+        if (what == "bring") local_bring();
+        if (what == "side") local_set_screen(1);
+        if (what == "top") local_set_screen(2);
+        if (what == "keyboard") local_set_keyboard(1);
+        return what;
+    }
     if (verb == "poke") {
         std::string at_text, word;
         in >> at_text >> word;
@@ -157,6 +174,104 @@ void Answer() {
     if (ask == Ask::Stop) coop_net_close();   // (linking stays: the partner's actors are put away)
 }
 
+// ---- local co-op (../local_coop.h): player 2's game on this computer ----
+bool Loading(CPU* c) {
+    return Lua(c, "return tostring(Game.IsLoadingScenario() or Game.IsLoadingScenarioPending())") != "false";
+}
+// Player 1's: where they are, for player 2's game
+void LocalHost(const std::string& area, bool playing) {
+    static double next = 0;
+    if (Now() < next) return;
+    next = Now() + .5;
+    std::string there, start;
+    const bool in_play = playing && !area.empty() && area != "s010_cockpit" && ProgressCheckpoint(there, start) && there == area;
+    local_tell_place(in_play, in_play ? there.c_str() : "", in_play ? start.c_str() : "");
+}
+// Player 2's game has no title screen of its own: once player 1 plays, it goes from there into a level with a new game's
+// values, and takes player 1's world as anyone who joins does (coop_progress.cpp), which ends at player 1's checkpoint.
+// From there it goes to where player 1 stands; then player 2 is shown (local_tell_here) and heard
+double here_since = 0;      // player 2 is in player 1's world since (0: not)
+void LocalGuest(CPU* c, u32 layer, const std::string& area, bool ready) {
+    static double next = 0, title_since = 0, asked_at = -100, wish_until = 0, settled_since = 0;
+    const double now = Now();
+    if (area == "s010_cockpit") {
+        here_since = wish_until = settled_since = 0;
+        char there[64], start[100];
+        if (!local_place(there, sizeof there, start, sizeof start)) { title_since = 0; return; }
+        if (!title_since) title_since = now;
+        if (now < next) return;
+        next = now + .1;
+        if (now - title_since < .5 || now - asked_at < 15 || Loading(c)) return;
+        asked_at = now;
+        std::fprintf(stderr, "local: player 1 is in play: this game leaves its title\n");
+        const std::string said = Lua(c, "Init.InitGameBlackboard() Game.LoadScenario('c10_samus', 's010_area1', 'ST_SaveStation001', 'samus', 1) return 'ok'");
+        if (said != "ok") std::fprintf(stderr, "local: %s\n", said.c_str());
+        return;
+    }
+    title_since = 0;
+    if (!layer) return;
+    if (now < next) return;
+    next = now + .1;
+    const bool settled = ready && ProgressSynced() && Held(PlayerHandle) && !Loading(c);
+    if (!settled) settled_since = 0;
+    else if (!settled_since) settled_since = now;
+    if (local_bring_asked()) wish_until = now + 20;
+    if (!settled) return;
+    char there[64], start[100];
+    const bool playing = local_place(there, sizeof there, start, sizeof start) != 0;
+    const bool joining = !here_since;
+    if (joining && now - settled_since < .5) return;   // (the level shows player 1 by then, if they are in it)
+    if (joining && !wish_until) wish_until = now + 3;
+    if (now < wish_until) {
+        std::array<float, 3> at{};
+        if (PartnerAt(at)) {   // (not while player 1 is the Morph Ball: Samus might not fit there)
+            if (PartnerStands()) {
+                char code[200];
+                std::snprintf(code, sizeof code, "Game.GetEntity(Game.GetPlayerName()).vPos = V3D(%.2f, %.2f, %.2f) return 'ok'", at[0], at[1] + 2, at[2]);
+                const std::string said = Lua(c, code);
+                std::fprintf(stderr, "local: player 2 goes to player 1: %s\n", said.c_str());
+                wish_until = 0;
+            }
+        } else if (!joining && playing && area != there && start[0]) {   // another area: their checkpoint first
+            std::fprintf(stderr, "local: player 2 follows player 1 to %s\n", there);
+            Lua(c, "Game.LoadScenario('c10_samus', " + Quoted(there) + ", " + Quoted(start) + ", 'samus', 1)");
+            return;
+        }
+        if (joining && now < wish_until) return;
+    }
+    wish_until = now < wish_until ? wish_until : 0;
+    if (joining) {
+        // (full, and the HUD as the world they came into has it: it still showed a new game's)
+        Lua(c, "Scenario.RecoverPlayerMaxItemsAmounts() Game.ReinitPlayerFromBlackboard()");
+        here_since = now;
+        std::fprintf(stderr, "local: player 2 is in the game\n");
+        local_tell_here(1);
+    }
+}
+// Player 2's sounds: their music never (player 1's game plays it), the level's own hum only in another area than
+// player 1's. What both games play - enemies, shots - would sound twice when the two are close, a moment apart: player
+// 2's game is then at half its volume; nothing of it is heard before they are there
+void LocalSound(CPU* c, const std::string& area) {
+    static double next = 0;
+    static float share = 0;
+    float want = 0;
+    if (here_since) {
+        std::array<float, 3> at{};
+        const u32 player = Held(PlayerHandle);
+        want = 1;
+        if (PartnerAt(at) && ValidRange(player, EntityMatrix + 48)) {
+            const float far = std::hypot(Rf(player + EntityMatrix + 12) - at[0], Rf(player + EntityMatrix + 28) - at[1]);
+            want = std::clamp(.5f + .5f * (far - 1200) / 1200, .5f, 1.f);
+        }
+    }
+    share += std::clamp(want - share, -.05f, .05f);
+    dsp_set_share(share);
+    if (Now() < next || area.empty()) return;
+    next = Now() + .5;
+    Lua(c, std::string("if Game.IsMusicEnabled() then Game.EnableMusic(false) end local on = ") + (PartnerHere() ? "false" : "true") +
+               " if Game.IsEnvironmentSoundEnabled() ~= on then Game.EnableEnvironmentSounds(on) end");
+}
+
 void Tick(CPU* c) {
     const u32 layer = LevelLayer();
     const std::string area = AreaName(layer);
@@ -171,12 +286,12 @@ void Tick(CPU* c) {
         if (area != told) std::fprintf(stderr, "coop: this player is in %s\n", area.empty() ? "no level" : area.c_str());
         told = area;
         static bool there = false;
-        if (const bool now = coop_net_linked(); now != there) { there = now; msr_settings_coop(now); }
+        if (const bool now = coop_net_linked(); now != there) { there = now; if (!coop_net_local()) msr_settings_coop(now); }   // (local co-op: with the split, video.c)
         const bool ready = ProgressTick(c, area, layer && Held(PlayerHandle));
         std::string message;
         while (ready && !k_abandoned() && coop_net_hear(message)) {
             if (message.empty()) continue;
-            if (static_cast<u8>(message[0]) <= NewsMessage) ProgressMessage(c, message, area);
+            if (static_cast<u8>(message[0]) <= NewsMessage || static_cast<u8>(message[0]) == MapsMessage) ProgressMessage(c, message, area);
             else if (static_cast<u8>(message[0]) == LooksMessage) LooksTaken(message);
             else if (static_cast<u8>(message[0]) == GoneMessage) FoesGone(c, message, area);
             else if (static_cast<u8>(message[0]) == BoltMessage) BoltsMessage(message, area);
@@ -189,6 +304,8 @@ void Tick(CPU* c) {
         if (k_abandoned()) return;
         BoltsTick(c, layer, area, ready && PartnerHere());
         if (k_abandoned()) return;
+        if (local_role() == LOCAL_PLAYER1) LocalHost(area, layer && Held(PlayerHandle));
+        if (local_role() == LOCAL_PLAYER2) { LocalGuest(c, layer, area, ready); if (k_abandoned()) return; LocalSound(c, area); if (k_abandoned()) return; }
     }
     PartnerTick(c, linking, layer, area);
     LooksTick(linking && coop_net_linked(), coop_net_partner());
@@ -256,7 +373,11 @@ extern "C" void msr_coop_install(void) {
     const char* join = std::getenv("PWR_COOP_JOIN");
     if (!GameFits()) { std::fprintf(stderr, "coop: not available: a mod changed the game's code, or this release lacks some of it\n"); return; }
     if (!rt_add_call_hook(FrameLimiter, Frame)) { std::fprintf(stderr, "coop: no hook left\n"); return; }
-    if (host) {   // (the tests' pair)
+    if (local_role() == LOCAL_PLAYER2) {   // player 2's game on this computer
+        CoopLink link;
+        link.local = true;
+        Open(link);
+    } else if (host) {   // (the tests' pair)
         CoopLink link;
         link.host = true;
         link.direct = std::getenv("PWR_COOP_DIRECT") != nullptr;
@@ -264,7 +385,8 @@ extern "C" void msr_coop_install(void) {
         Open(link);
     } else if (join) {
         join_file = std::getenv("PWR_COOP_CODE_FILE");
-    } else if (const char* role = std::getenv("MSR_COOP"); role && *role) {   // the launcher's (coop_menu.cpp)
+    } else if (const char* role = std::getenv("MSR_COOP"); role && std::string(role) == "local") {   // (main.c starts player 2's game: local_coop.cpp)
+    } else if (role && *role) {   // the launcher's (coop_menu.cpp)
         const auto env = [](const char* name) { const char* v = std::getenv(name); return std::string(v ? v : ""); };
         CoopLink link;
         link.host = std::string(role) == "host";

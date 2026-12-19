@@ -1083,7 +1083,7 @@ float ViewAspectWanted(float ww, float wh) {
     if (!P::widescreen.load(std::memory_order_relaxed)) return P::NativeAspect;
     if (!st.in_play || wh <= 0.f) return P::WideAspect;
     const float lo = P::fill_16_10.load(std::memory_order_relaxed) ? P::TallAspect : P::WideAspect;
-    const float hi = P::ultrawide.load(std::memory_order_relaxed) ? P::UltraAspect : P::WideAspect;
+    const float hi = P::ultrawide.load(std::memory_order_relaxed) ? P::UltraAspect * (P::split.load(std::memory_order_relaxed) ? 1.02f : 1.f) : P::WideAspect;   // (local co-op: half a 16:9 screen is a hair wider)
     return std::clamp(ww / wh, lo, hi);
 }
 

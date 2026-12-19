@@ -51,6 +51,9 @@ inline constexpr float FourThreeAspect = 4.f / 3.f;
 /// Online co-op with a partner there (msr-native, coop.cpp): both see the level 16:9 at the game's own camera, whatever
 /// each has chosen, so both games wake the same enemies (PlayerSettings::AsPlayed).
 inline std::atomic<bool> coop{false};
+/// Local co-op: two views in the window (msr-native, local_coop.cpp). Both have the same shape, so both games wake the same
+/// enemies whatever it is: the view fills its half, from 16:10 to 32:9.
+inline std::atomic<bool> split{false};
 /// The view's aspect in effect, set by the single-screen layout from the window (msr-native's
 /// compositor.cpp): 16:10 to 32:9 with widescreen, 4:3 in 4:3 mode, else 5:3.
 inline std::atomic<float> view_aspect{WideAspect};

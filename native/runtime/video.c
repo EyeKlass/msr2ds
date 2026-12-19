@@ -36,6 +36,8 @@
 #include "vk_rp.h"
 #include "vk_wait.h"
 #include "vk_diag.h"
+#include "local_coop.h"
+#include "split_view.h"
 #ifdef MSR_OPENGL
 #include "video_gl.h"
 #endif
@@ -218,6 +220,7 @@ int video_option(const char *name, const char *value) {
    (2026-11-19) */
 static int display_told;
 static void drawable_size(int *w, int *h);
+void video_split_changed(int on);   /* (msr/settings.cpp: the views' shape) */
 static void display_line(void) {
     if (!win) return;
     display_told = 1;
@@ -268,9 +271,12 @@ static void show_fullscreen(void) {
 }
 
 /* the window's size in pixels (larger than its size in window coordinates on a Retina display) */
+static int p2game(void) { return local_role() == LOCAL_PLAYER2; }   /* player 2's game in local co-op: it draws for player 1's window */
 static void drawable_size(int *w, int *h) {
+    if (p2game()) { uint32_t vw, vh, f; int l, r; local_wanted_picture(&vw, &vh, &f, &l, &r); *w = (int)vw; *h = (int)vh; return; }
     SDL_GetWindowSizeInPixels(win, w, h);
 }
+static void window_size(int *w, int *h) { if (p2game()) drawable_size(w, h); else SDL_GetWindowSize(win, w, h); }
 
 /* ---------------- layouts ---------------- */
 typedef struct { float x, y, w, h; int on; } Rect;   /* window pixels */
@@ -709,13 +715,41 @@ static void hdr_detect(void) {
     }
 }
 /* HDR wanted now: the player's setting, on a display in HDR mode */
-static int hdr_wanted(void) { float pk, pp; return msr_hdr(&pk, &pp) && hdr_option == 2 && gpu_ok && vk13; }
+static int hdr_wanted(void) { float pk, pp; return !p2game() && msr_hdr(&pk, &pp) && hdr_option == 2 && gpu_ok && vk13; }
 /* stereoscopic 3D wanted now: the player's setting, with the GPU presenter and the hardware renderer (the right eye's
    picture is pica_vk's scan-out image) */
-static int stereo_wanted(void) { float d; int s; return gpu_ok && vk_hw ? msr_stereo(&d, &s) : 0; }
+static int split_wanted(void);
+static int stereo_wanted(void) { float d; int s; return gpu_ok && vk_hw && !p2game() && !split_wanted() ? msr_stereo(&d, &s) : 0; }
 int video_stereo(void) { return stereo_mode; }
 /* one eye's window: its width in swapchain pixels */
-static uint32_t eye_w(void) { return stereo_mode == 2 ? (sc_extent.width > 1 ? sc_extent.width / 2 : 1) : sc_extent.width; }
+/* Local co-op (local_coop.h): player 1's window in two views of the same size with a line between them, player 1's on
+   the left or at the top, where everything here is laid out as in a whole window; player 2's picture comes from their
+   game (p2_take) and goes beside it. Without stereo 3D. In player 2's game the "window" is that view, and what would be
+   shown is copied into the memory both share (create_view). */
+static int split;   /* as the swapchain's images were made: 0 one view, 1 side by side, 2 top and bottom */
+static int split_wanted(void) {
+    return gpu_ok && vk_hw && sc_extent.height && local_split() ? local_split_wanted((float)sc_extent.width / (float)sc_extent.height) : 0;
+}
+int video_split_possible(void) { return gpu_ok && vk_hw && !use_gl && !p2game(); }
+static uint32_t split_line(uint32_t length) {   /* so that the two halves of `length` are even */
+    const uint32_t g = sc_extent.height / 360 > 2 ? sc_extent.height / 360 : 2;
+    return g + ((length - g) & 1);
+}
+static void split_views(int how, uint32_t *w, uint32_t *h, uint32_t *x2, uint32_t *y2) {   /* both views' size, the second one's corner */
+    const uint32_t W = sc_extent.width, H = sc_extent.height;
+    *w = W; *h = H; *x2 = *y2 = 0;
+    if (how == 1 && W > 64) { *w = (W - split_line(W)) / 2; *x2 = W - *w; }
+    if (how == 2 && H > 64) { *h = (H - split_line(H)) / 2; *y2 = H - *h; }
+}
+static uint32_t split_w(void) { uint32_t w, h, x, y; split_views(split, &w, &h, &x, &y); return w; }
+static uint32_t split_h(void) { uint32_t w, h, x, y; split_views(split, &w, &h, &x, &y); return h; }
+static SplitBuffer p2_buf;       /* over the block of player 2's pictures (in both games) */
+static LocalPictures p2_pics;
+static unsigned p2_made;         /* player 1's: which block p2_buf is over */
+static int p2_place = -1;        /* player 1's: the picture this frame shows (-1: none of this size) */
+static Img p2_img[2];            /* player 1's, HDR: it and its interface, for hdr.frag */
+static int view_layered;         /* player 2's: the interface goes apart from the picture (player 1's window is HDR) */
+static uint32_t eye_w(void) { return split ? split_w() : stereo_mode == 2 ? (sc_extent.width > 1 ? sc_extent.width / 2 : 1) : sc_extent.width; }
 /* Stereo at full width in a usual window (2026-11-22, #17, a Quest 3 through Virtual Desktop's Full SBS: "the pause menu
    and equipment screen, map etc. are still displayed in full height ... which means the top and bottom are cut off"):
    each half of a 2560x1600 desktop was an eye of 1280x1600, and the player showed the middle of it at the desktop's
@@ -727,7 +761,7 @@ static int eye_band(void) {
     return stereo_mode == 2 && sc_extent.height > 1 && (float)eye_w() * 3.f < (float)sc_extent.height * 4.f;
 }
 /* one eye's window: its height in swapchain pixels (the swapchain's, half of it in a band) */
-static uint32_t eye_h(void) { return eye_band() ? sc_extent.height / 2 : sc_extent.height; }
+static uint32_t eye_h(void) { return split ? split_h() : eye_band() ? sc_extent.height / 2 : sc_extent.height; }
 /* stereo: a window x (the mouse) -> one eye's window, the same in either half */
 static int stereo_window_x(int x, int ww) {
     if (!stereo_mode || ww < 2) return x;
@@ -753,7 +787,27 @@ static int surface_lost(const char *where) {
     return 0;
 }
 
+/* player 2's game: its view's images, and the memory its pictures go to, in place of a swapchain */
+static int create_view(void) {
+    uint32_t w, h, format; int layered, fps;
+    local_wanted_picture(&w, &h, &format, &layered, &fps);
+    sc_extent = (VkExtent2D){ w, h }; sc_format = sdr_format; sc_count = 2;
+    hdr_mode = 0; view_layered = layered;
+    if (!gpu_ok) { snprintf(init_error, sizeof init_error, "player 2's game needs the Vulkan presenter"); return -1; }
+    split_free(dev, &p2_buf);   /* (before its memory goes) */
+    if (local_pictures_make(w, h, layered ? 2 : 1, &p2_pics) || split_make(dev, phys, p2_pics.at, p2_pics.size, &p2_buf)) {
+        snprintf(init_error, sizeof init_error, "no memory for player 2's pictures");
+        return -1;
+    }
+    img_free(&target); img_free(&ui_layer);
+    if (img_make(&target, w, h, target_fmt, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) return -1;
+    if (layered && img_make(&ui_layer, w, h, target_fmt, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) return -1;
+    fprintf(stderr, "video: player 2's view: %ux%u%s\n", w, h, layered ? ", the interface apart (HDR)" : "");
+    return 0;
+}
+
 static int create_swapchain(void) {
+    if (p2game()) return create_view();
     VkSurfaceCapabilitiesKHR caps;
     const VkResult cr = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, surf, &caps);
     if (cr == VK_ERROR_SURFACE_LOST_KHR) return surface_lost("vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
@@ -862,7 +916,10 @@ static int create_swapchain(void) {
     for (int i = 0; i < MAX_IMAGES; i++) if (sc_views[i]) { if (g_vk_rp) vk_rp_forget(sc_views[i]); vkDestroyImageView(dev, sc_views[i], NULL); sc_views[i] = VK_NULL_HANDLE; }
     if (gpu_ok) {   /* the window-sized image the presenter draws into (stereo: one per eye, each eye_w wide) */
         img_free(&target); img_free(&target_r); img_free(&ui_layer);
+        const int was = split;
+        split = split_wanted();
         stereo_mode = stereo_wanted();
+        if (split || was) fprintf(stderr, "video: local co-op: %s\n", split == 1 ? "side by side" : split ? "top and bottom" : "one view again");
         const uint32_t ew = eye_w(), eh = eye_h();
         if (img_make(&target, ew, eh, target_fmt, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) return -1;
         if (stereo_mode && img_make(&target_r, ew, eh, target_fmt, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) return -1;
@@ -1105,7 +1162,7 @@ const char *video_gpu_name(void) { return vk_device_name; }
 static int vk_open(int win_w, int win_h, int probe) {
     const char *no_vk = getenv("PWR_NO_VULKAN");
     if (no_vk && !strcmp(no_vk, "1")) { snprintf(init_error, sizeof init_error, "PWR_NO_VULKAN=1"); return -1; }
-    safe_begin();
+    if (!p2game()) safe_begin();   /* (player 1's game has opened them the same way) */
 #ifdef MSR_VOLK
     {   /* Vulkan's library (vk_load.c): for the game, the player's GPU driver where one was chosen */
         char why[300];
@@ -1124,7 +1181,7 @@ static int vk_open(int win_w, int win_h, int probe) {
 #else
     const SDL_WindowFlags win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;
 #endif
-    win = SDL_CreateWindow("Metroid: Samus Returns", win_w, win_h, win_flags | hidden_until_fullscreen());
+    win = SDL_CreateWindow("Metroid: Samus Returns", win_w, win_h, win_flags | (p2game() ? SDL_WINDOW_HIDDEN : hidden_until_fullscreen()));   /* (player 2's game: never shown) */
     if (!win) {   /* no Vulkan library at all (vulkan-1.dll comes with the graphics driver) */
         fprintf(stderr, "video: SDL_CreateWindow: %s\n", SDL_GetError());
         snprintf(init_error, sizeof init_error, "%s", SDL_GetError());
@@ -1279,8 +1336,14 @@ static int vk_open(int win_w, int win_h, int probe) {
 #endif
     int diag_fault, diag_marks; vk_diag_wanted(dep, nde, &diag_fault, &diag_marks);   /* if the GPU is lost: where (vk_diag.c) */
     for (uint32_t i = 0; i < nde; i++) if (!strcmp(dep[i].extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) has_memory_budget = 1;
+    int has_host_memory = 0;   /* local co-op: the two games' shared memory as a buffer (split_view.c) */
+    for (uint32_t i = 0; i < nde; i++) if (!strcmp(dep[i].extensionName, "VK_EXT_external_memory_host")) has_host_memory = 1;
+    if (getenv("PWR_SPLIT_COPY")) has_host_memory = 0;   /* PWR_SPLIT_COPY=1: the processor copies (a test) */
+#ifdef __ANDROID__
+    has_host_memory = 0;
+#endif
     free(dep);
-    if (safe_level >= 1) { has_push = 0; op_none = NULL; has_hdr_metadata = 0; has_metal_objects = 0; diag_fault = diag_marks = 0; has_memory_budget = 0; }   /* safe levels: no optional device extensions (safe_begin) */
+    if (safe_level >= 1) { has_push = 0; op_none = NULL; has_hdr_metadata = 0; has_metal_objects = 0; diag_fault = diag_marks = 0; has_memory_budget = 0; has_host_memory = 0; }   /* safe levels: no optional device extensions (safe_begin) */
     if (inst_version < VK_API_VERSION_1_1) has_memory_budget = 0;   /* (its query is 1.1's) */
 #ifdef VK_EXT_device_fault
     VkPhysicalDeviceFaultFeaturesEXT fault_have = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT },
@@ -1341,13 +1404,15 @@ static int vk_open(int win_w, int win_h, int probe) {
         en10.robustBufferAccess = f10.robustBufferAccess;
         if (vk13 ? f2.features.robustBufferAccess : f10.robustBufferAccess) fprintf(stderr, "video: robust buffer access on\n");
     }
-    const char *dext[10] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME }; uint32_t ndext = 1;
+    const char *dext[12] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME }; uint32_t ndext = 1;
 #ifdef VK_EXT_device_fault
     diag_fault = diag_fault && vk13 && fault_have.deviceFault;
     if (diag_fault) { dext[ndext++] = VK_EXT_DEVICE_FAULT_EXTENSION_NAME; en13.pNext = &fault_on; }
 #endif
     if (diag_marks) dext[ndext++] = VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME;
     if (has_memory_budget) dext[ndext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+    g_split_import = has_host_memory && inst_version >= VK_API_VERSION_1_1 && pp.apiVersion >= VK_API_VERSION_1_1;
+    if (g_split_import) dext[ndext++] = "VK_EXT_external_memory_host";
     if (has_portability_subset) dext[ndext++] = "VK_KHR_portability_subset";
     if (vk_hw && has_push) dext[ndext++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
     if (vk13 && has_hdr_metadata) dext[ndext++] = VK_EXT_HDR_METADATA_EXTENSION_NAME; else has_hdr_metadata = 0;
@@ -1406,6 +1471,10 @@ static int vk_open(int win_w, int win_h, int probe) {
     /* swapchain format first (the presenter's target uses it), then the presenter, then the swapchain-sized resources */
     stage_set(STAGE_MAIN, "reading the window's formats");
     { VkFormat h10, scrgb; VkColorSpaceKHR cs; surface_formats(&sdr_format, &cs, &h10, &scrgb); sc_format = sdr_format; }
+    if (p2game()) {   /* its pictures are copied into player 1's: the same format */
+        uint32_t w, h, format; int l, r; local_wanted_picture(&w, &h, &format, &l, &r);
+        if (format) sc_format = sdr_format = (VkFormat)format;
+    }
     stage_set(STAGE_MAIN, "making the presenter (its shaders compiled)");
     gpu_ok = !gpu_init();
     stage_set(STAGE_MAIN, "checking for HDR");
@@ -1414,7 +1483,7 @@ static int vk_open(int win_w, int win_h, int probe) {
     stage_set(STAGE_MAIN, "making the swapchain");
     if (create_swapchain()) return -1;
     stage_set(STAGE_MAIN, "making the command buffers");
-    if (opt_res_match) { int w, h; SDL_GetWindowSizeInPixels(win, &w, &h); match_resolution(w, h); }   /* --resolution=0 */
+    if (opt_res_match) { int w, h; drawable_size(&w, &h); match_resolution(w, h); }   /* --resolution=0 */
 
     VkCommandPoolCreateInfo pci = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = qfam };
     VK(vkCreateCommandPool(dev, &pci, NULL, &pool));
@@ -1596,7 +1665,7 @@ int video_init(int scale) {
     }
 #endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | (g_input_none ? 0 : SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK))) { fprintf(stderr, "video: SDL_Init: %s\n", SDL_GetError()); return -1; }
-    if (!g_input_none) pad_thread_start();
+    if (!g_input_none && !p2game()) pad_thread_start();   /* (player 2's game has no controllers to look for: local_pump) */
     static const int cw[L_COUNT] = { TOP_W, TOP_W + BOT_W, TOP_W + BOT_W / 2, TOP_W, BOT_W, 0, TOP_W }, chh[L_COUNT] = { 2 * SCR_H, SCR_H, SCR_H, SCR_H, SCR_H, SCR_H, 2 * SCR_H };
 #ifndef __ANDROID__
     if (opt_layout != L_SINGLE) {   /* the screens' window smaller till it fits the display (3DS mode's stacked screens
@@ -1690,12 +1759,12 @@ static void fill(uint8_t *px, int pw, int x0, int y0, int w, int h, uint32_t rgb
     }
 }
 
-void video_set_fullscreen(int on) { opt_fs = on ? fs_last : 0; apply_fullscreen(); }
+void video_set_fullscreen(int on) { if (p2game()) return; opt_fs = on ? fs_last : 0; apply_fullscreen(); }
 /* the launcher (msr/launcher.cpp): its window hides while the game runs; the file dialog's owner */
 int video_gl(void) { return use_gl; }
 void video_show(int on) { if (!win) return; if (on) { SDL_ShowWindow(win); SDL_RaiseWindow(win); } else SDL_HideWindow(win); }
 SDL_Window *video_window(void) { return win; }
-void video_set_vsync(int on) { opt_vsync = on != 0; gl_interval(); if (swap) recreate_swapchain(); }
+void video_set_vsync(int on) { if (p2game()) return; opt_vsync = on != 0; gl_interval(); if (swap) recreate_swapchain(); }
 /* the 3D resolution: 1..10, or 0 to follow the window: the 240-line multiple nearest the top screen's height as shown
    (FSR takes the rest). By the window's whole height, rounded up, a 1280x800 Steam Deck got 4x: 1600x960 drawn for a
    view of 720 lines (16:9) or 768 (the 3DS's 5:3); 3x now. */
@@ -1707,7 +1776,7 @@ static void match_resolution(int drawable_w, int drawable_h) {
 }
 void video_set_resolution(int factor) {
     opt_res_match = factor <= 0;
-    if (opt_res_match) { int w, h; drawable_size(&w, &h); match_resolution(w, h); return; }
+    if (opt_res_match) { int w, h; drawable_size(&w, &h); if (split) { w = (int)eye_w(); h = (int)eye_h(); } match_resolution(w, h); return; }
     opt_res = factor > 10 ? 10 : factor; pica_vk_quality(opt_res, opt_aniso);
 }
 int video_resolution(void) { return opt_res_match ? 0 : opt_res; }
@@ -1740,10 +1809,16 @@ static SDL_Gamepad *pad_of(SDL_JoystickID id) {
 }
 static void pad_used(SDL_Gamepad *c) {   /* this pad was used: its sticks are read, its type names the buttons */
     const int i = pad_slot(c);
-    if (i < 0) return;
+    if (i < 0 || local_pad_taken(gcs_id[i])) return;   /* (local co-op: player 2's) */
     gc = c;
     msr_input_device(1, gcs_type[i]);
 }
+static void pad_let_go(void) {   /* the pad in use is gone, or player 2's now: another one, or none */
+    gc = NULL; input_pad_stick(0, 0); input_pad_rstick(0, 0); input_pad_release();
+    for (int i = 0; i < MAX_PADS && !gc; i++) if (gcs[i]) pad_used(gcs[i]);
+    if (!gc) msr_input_device(0, 0);
+}
+uint32_t video_pad_in_use(void) { const int i = pad_slot(gc); return i >= 0 && msr_input_pad_active() ? gcs_id[i] : 0; }   /* (0: the keyboard) */
 static Sint16 pad_axis(SDL_Gamepad *c, SDL_GamepadAxis a) { const int i = pad_slot(c); return i >= 0 ? gcs_axis[i][a] : 0; }
 int video_pad_any_held(void) {   /* for a new binding: the button that chose the row comes up first */
     if (gc) for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; b++) if (SDL_GetGamepadButton(gc, (SDL_GamepadButton)b)) return 1;
@@ -1804,24 +1879,27 @@ static int combo_event(const SDL_Event *e) {   /* 1: a combo went off, the event
    sleft sright sup sdown the left stick pushed all the way): the pad's own events and state, for testing without one
    (the combos, 2026-11-14; the stick, 2026-11-17) */
 static double now_s(void);
-static void test_pad_frame(void) {
-    static int state = -1; static SDL_Joystick *joy_t; static const char *script; static double t0; static unsigned held;
-    if (state < 0) {
-        state = 0;
-        if (!(script = getenv("PWR_TEST_PAD"))) return;
+static void test_pad_run(int n) {
+    static struct { int state; SDL_Joystick *joy; const char *script; double t0; unsigned held; } pads[2] = { { -1 }, { -1 } };
+    static const char *const pad_names[2] = { "PWR_TEST_PAD", "PWR_TEST_PAD2" };
+    const char *script = pads[n].script; SDL_Joystick *joy_t = pads[n].joy;
+    if (pads[n].state < 0) {
+        pads[n].state = 0;
+        if (!(script = pads[n].script = getenv(pad_names[n]))) return;
         SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");   /* (tests run the window in the background) */
         SDL_VirtualJoystickDesc d; SDL_INIT_INTERFACE(&d);
-        d.type = SDL_JOYSTICK_TYPE_GAMEPAD; d.name = "PWR_TEST_PAD";
+        d.type = SDL_JOYSTICK_TYPE_GAMEPAD; d.name = pad_names[n];
         d.naxes = SDL_GAMEPAD_AXIS_COUNT; d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
         d.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1; d.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1;
         const SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
         if (!id || !(joy_t = SDL_OpenJoystick(id))) { fprintf(stderr, "native: PWR_TEST_PAD: %s\n", SDL_GetError()); return; }
-        t0 = now_s(); state = 1;
+        pads[n].joy = joy_t; pads[n].t0 = now_s(); pads[n].state = 1;
     }
-    if (state != 1) return;
+    if (pads[n].state != 1) return;
+    const unsigned held = pads[n].held;
     static const char *const names[] = { "a", "b", "x", "y", "back", "guide", "start", "l3", "r3", "lb", "rb", "up", "down", "left", "right" };
     static const char *const sticks[] = { "sright", "sleft", "sup", "sdown" };   /* (bits 26-29) */
-    unsigned want = held; const double t = now_s() - t0;
+    unsigned want = held; const double t = now_s() - pads[n].t0;
     for (const char *p = script; p && *p; ) {   /* the last entry whose time has come */
         char *end; const double at = strtod(p, &end);
         if (end == p || *end != ':' || at > t) break;
@@ -1846,9 +1924,10 @@ static void test_pad_frame(void) {
         SDL_SetJoystickVirtualAxis(joy_t, SDL_GAMEPAD_AXIS_LEFTX, (Sint16)((want >> 26 & 1 ? 32767 : 0) - (want >> 27 & 1 ? 32767 : 0)));
         SDL_SetJoystickVirtualAxis(joy_t, SDL_GAMEPAD_AXIS_LEFTY, (Sint16)((want >> 29 & 1 ? 32767 : 0) - (want >> 28 & 1 ? 32767 : 0)));
     }
-    fprintf(stderr, "native: PWR_TEST_PAD at %.1f s: %#x\n", t, want);
-    held = want;
+    fprintf(stderr, "native: %s at %.1f s: %#x\n", pad_names[n], t, want);
+    pads[n].held = want;
 }
+static void test_pad_frame(void) { test_pad_run(0); test_pad_run(1); }   /* (PWR_TEST_PAD2: a second one, local co-op's) */
 static int select_in_combo(int button) {   /* the Select button is in a combo with others: it acts when it comes up */
     const unsigned bit = input_combo_bit(button);
     for (int i = 0; i < COMBO_COUNT; i++) { const unsigned m = input_combo(i); if ((m & bit) && m != bit) return 1; }
@@ -1885,7 +1964,11 @@ static void pad_open(SDL_JoystickID id) {
        pad plugged into this computer press buttons in the test's window too (2026-11-20). */
     if (getenv("PWR_TEST_PAD")) {
         const char *name = SDL_GetJoystickNameForID(id);
-        if (!name || strcmp(name, "PWR_TEST_PAD")) return;
+        if (!name || strncmp(name, "PWR_TEST_PAD", 12)) return;
+    }
+    if (p2game()) {   /* player 2's game: the one player 1's passes on (local_pump) */
+        const char *name = SDL_GetJoystickNameForID(id);
+        if (!name || strcmp(name, LOCAL_PAD_NAME)) return;
     }
     if (SDL_IsGamepad(id)) {
         if (pad_of(id)) return;
@@ -1895,6 +1978,7 @@ static void pad_open(SDL_JoystickID id) {
             static const char *const types[] = { "unknown", "standard", "Xbox 360", "Xbox One", "PS3", "PS4", "PS5", "Nintendo Switch Pro",
                                                  "Joy-Con (L)", "Joy-Con (R)", "Joy-Con pair", "GameCube", "Steam Controller" };
             const char *const type = t >= 0 && t < (int)(sizeof types / sizeof *types) ? types[t] : SDL_GetGamepadStringForType((SDL_GamepadType)t);
+            if (p2game()) t = local_pad_type();   /* (the real one's: it names the buttons) */
             gcs_id[i] = id; gcs_type[i] = t;
             for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; a++) gcs_axis[i][a] = SDL_GetGamepadAxis(gcs[i], (SDL_GamepadAxis)a);
             char about[200]; pad_describe(SDL_GetGamepadJoystick(gcs[i]), SDL_GamepadHasSensor(gcs[i], SDL_SENSOR_GYRO), about, sizeof about);
@@ -2289,7 +2373,7 @@ static int present_wanted(void) {
     const unsigned t = __atomic_load_n(&g_gsp_top_swaps, __ATOMIC_ACQUIRE), b = __atomic_load_n(&g_gsp_bottom_swaps, __ATOMIC_ACQUIRE);
     const double now = now_s();
     const int menus = msr_overlay_visible() || msr_overlay_launcher_mode(), toast = toast_text && now < toast_until;
-    if (!(every_tick || present_due || menus || menus != menus_were || toast != toast_was || toast_dirty || !t || t != top || b != bottom ||
+    if (!(every_tick || present_due || (split && local_picture_fresh()) || menus || menus != menus_were || toast != toast_was || toast_dirty || !t || t != top || b != bottom ||
           now - last >= 0.1)) return 0;
     if (last > 0) {
         const double gap = now - last;
@@ -2441,8 +2525,48 @@ static void bottom_draw(const Img *sb, uint32_t idx) {
 }
 #endif
 
+/* player 1's: before player 2's pictures' memory goes, or another block of them comes (local_coop.cpp) */
+void video_split_release(void) {
+    if (!dev || !p2_buf.buffer) return;
+    queue_acquire(); vk_wait_device(dev); queue_release();
+    split_free(dev, &p2_buf);
+    p2_made = 0; p2_place = -1;
+}
+/* player 1's: player 2's newest picture, for this frame (the last frame's fence has been waited for: nothing uses it) */
+static void p2_take(void) {
+    p2_place = -1;
+    if (!split) return;
+    LocalPictures p; const int place = local_picture_take(&p);
+    if (place < 0) return;
+    if (p.made != p2_made || !p2_buf.buffer) {
+        if (split_make(dev, phys, p.at, p.size, &p2_buf)) return;
+        p2_made = p.made;
+    }
+    p2_pics = p;
+    if (p.w != eye_w() || p.h != eye_h() || p.layers != (hdr_mode ? 2 : 1)) return;   /* (their game is at the new size in a moment) */
+    if (hdr_mode && (p2_img[0].w != p.w || p2_img[0].h != p.h || p2_img[0].fmt != target_fmt))
+        for (int i = 0; i < 2; i++) {
+            img_free(&p2_img[i]);
+            if (img_make(&p2_img[i], p.w, p.h, target_fmt, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) return;
+        }
+    split_in(&p2_buf, (size_t)place * p.place, (size_t)p.w * p.h * 4 * (size_t)p.layers);
+    p2_place = place;
+}
+static VkBufferImageCopy p2_region(int place, int layer, int32_t x, int32_t y) {
+    return (VkBufferImageCopy){ .bufferOffset = (VkDeviceSize)place * p2_pics.place + (VkDeviceSize)layer * p2_pics.w * p2_pics.h * 4,
+                                .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageOffset = { x, y, 0 }, .imageExtent = { p2_pics.w, p2_pics.h, 1 } };
+}
+
 int video_frame(void) {
     test_pad_frame();
+    if (p2game()) local_pump();   /* what player 1's game passed on */
+    else if (local_role() == LOCAL_PLAYER1) {
+        if (gc && local_pad_taken(gcs_id[pad_slot(gc)])) pad_let_go();
+        if (sc_extent.width && sc_extent.height) {   /* what player 2's game is to draw: their view as it is, or will be */
+            uint32_t w, h, x, y; split_views(local_split_wanted((float)sc_extent.width / (float)sc_extent.height), &w, &h, &x, &y);
+            local_ask_picture(w, h, (uint32_t)target_fmt, hdr_mode != 0, target_fps);
+        }
+    }
     {   /* PWR_TEST_STALL=<from s>,<every s>,<ms>: the main thread held that long now and then, from that run time on, as a
            controller scan after a Bluetooth reconnect held it (292 ms on 2026-11-19): the game's next frame then measures
            all of it */
@@ -2454,9 +2578,9 @@ int video_frame(void) {
         }
     }
     SDL_Event e; int bottom_click = 0;
-    int ww, wh; SDL_GetWindowSize(win, &ww, &wh);
-    const int eye_ww = stereo_mode == 2 ? ww / 2 : ww;   /* stereo at full width: one eye's window is half of it */
-    const int eye_wh = stereo_window_h(wh);              /* ...in a band, half its height */
+    int ww, wh; window_size(&ww, &wh);
+    const int eye_ww = split && sc_extent.width ? (int)((int64_t)ww * eye_w() / sc_extent.width) : stereo_mode == 2 ? ww / 2 : ww;   /* stereo at full width: one eye's window is half of it */
+    const int eye_wh = split && sc_extent.height ? (int)((int64_t)wh * eye_h() / sc_extent.height) : stereo_window_h(wh);              /* ...in a band, half its height */
     Rect rt, rb; layout_rects(eye_ww, eye_wh, &rt, &rb);   /* window coordinates for touch; the drawing below uses drawable pixels */
     int dw0, dh0; drawable_size(&dw0, &dh0);
     float msx = ww > 0 ? (float)dw0 / (float)ww : 1.f, msy = wh > 0 ? (float)dh0 / (float)wh : 1.f;   /* the overlay's mouse: drawable pixels */
@@ -2480,6 +2604,12 @@ int video_frame(void) {
             e.key.scancode = launcher ? SDL_SCANCODE_ESCAPE : SDL_SCANCODE_F1;
         }
 #endif
+        if (local_role() == LOCAL_PLAYER1) {   /* local co-op: what is player 2's goes to their game */
+            const int theirs = local_event(&e, ww, wh, split == 1 ? ww - eye_ww : 0, split == 2 ? wh - eye_wh : 0, eye_ww, eye_wh);
+            if (theirs == 2 && gc && local_pad_taken(gcs_id[pad_slot(gc)])) pad_let_go();
+            if (theirs && e.type == SDL_EVENT_MOUSE_MOTION) mouse.moved = now_s();   /* (the pointer shows) */
+            if (theirs) continue;
+        }
         if (combo_event(&e)) continue;   /* Quick save or Quick load on a gamepad combo: its last button goes no further */
         /* the settings overlay: F1 and Select (its binding) open and close it; while it shows, or waits for a key or button to
            bind, it takes the input. In a text field Select's key is the field's (Backspace by default: it closed the menu
@@ -2510,11 +2640,7 @@ int video_frame(void) {
             fprintf(stderr, "pwr: controller removed: %s\n", SDL_GetGamepadName(c) ? SDL_GetGamepadName(c) : "?");
             for (int i = 0; i < MAX_PADS; i++) if (gcs[i] == c) gcs[i] = NULL;
             SDL_CloseGamepad(c);
-            if (gc == c) {
-                gc = NULL; input_pad_stick(0, 0); input_pad_release();
-                for (int i = 0; i < MAX_PADS; i++) if (gcs[i]) { pad_used(gcs[i]); break; }
-                if (!gc) msr_input_device(0, 0);
-            }
+            if (gc == c) pad_let_go();
             break;
         }
         case SDL_EVENT_JOYSTICK_REMOVED: if (joy && e.jdevice.which == joy_id) { fprintf(stderr, "pwr: controller removed: %s\n", SDL_GetJoystickName(joy) ? SDL_GetJoystickName(joy) : "?"); SDL_CloseJoystick(joy); joy = NULL; input_pad_stick(0, 0); input_pad_release(); } break;
@@ -2704,9 +2830,18 @@ int video_frame(void) {
        1920x1080 on the AYN Thor, and its old surface is gone: recreate_swapchain makes the new surface first, #99) */
     if (last_dw >= 0 && (dw != last_dw || dh != last_dh)) {
         if (!use_gl && recreate_swapchain()) return frame_failed("a swapchain for the window's new size");
-        if (opt_res_match) match_resolution(dw, dh);
+        if (opt_res_match) match_resolution(split ? (int)eye_w() : dw, split ? (int)eye_h() : dh);
     }
     last_dw = dw; last_dh = dh;
+    if (swap && gpu_ok && split_wanted() != split) {   /* local co-op: player 2 is there, or gone */
+        if (recreate_swapchain()) return frame_failed("a swapchain for the two players' views");
+        if (opt_res_match) match_resolution((int)eye_w(), (int)eye_h());
+        video_split_changed(split != 0);
+    }
+    if (p2game()) {
+        uint32_t w, h, f; int layered, r; local_wanted_picture(&w, &h, &f, &layered, &r);
+        if (layered != view_layered && recreate_swapchain()) return frame_failed("player 2's view");
+    }
     stage_set(STAGE_MAIN, "the settings overlay's actions");
     msr_overlay_frame();   /* the settings overlay's actions: before an image is acquired, as V-Sync rebuilds the swapchain */
     {   /* save states: "Saved", "Loaded"... where the layout label goes */
@@ -2770,7 +2905,7 @@ int video_frame(void) {
             if (present_mode() != sc_present_mode && recreate_swapchain()) return frame_failed("a swapchain for the display's new present mode");
         }
     }
-    if (!swap || !sc_extent.width || !sc_extent.height) return 1;
+    if ((!swap && !p2game()) || !sc_extent.width || !sc_extent.height) return 1;
 
     stage_set(STAGE_MAIN, "drawing the frame (the screens, the HUD, the menus)");
     double w0 = wait_clock();
@@ -2780,13 +2915,15 @@ int video_frame(void) {
     if (vk_wait_fences(dev, 1, &fence) != VK_SUCCESS) { stage_set(STAGE_MAIN, stage_was); return 1; }
     double w1 = wait_clock(); g_vid_wait_fence += w1 - w0;
     vk_push_reset(&push_arena);   /* the last frame's sets are done with */
-    uint32_t idx;
+    p2_take();
+    const int p2 = p2game();      /* (no swapchain: its picture goes to player 1's game) */
+    uint32_t idx = 0;
     stage_set(STAGE_MAIN, "waiting for the next swapchain image");
     PW_LOCK();   /* (the vblank waiter's waits and this take turns at the swapchain: #108) */
-    VkResult r = vkAcquireNextImageKHR(dev, swap, UINT64_MAX, sem_acquire, VK_NULL_HANDLE, &idx);
+    VkResult r = p2 ? VK_SUCCESS : vkAcquireNextImageKHR(dev, swap, UINT64_MAX, sem_acquire, VK_NULL_HANDLE, &idx);
     PW_UNLOCK();
 #ifdef __APPLE__
-    if (export_metal && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) {   /* MoltenVK: the drawable now, outside the queue (export_metal) */
+    if (!p2 && export_metal && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) {   /* MoltenVK: the drawable now, outside the queue (export_metal) */
         stage_set(STAGE_MAIN, "waiting for the window's next drawable (CAMetalLayer)");
         VkExportMetalTextureInfoEXT ti = { .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT, .image = sc_images[idx], .plane = VK_IMAGE_ASPECT_PLANE_0_BIT };
         VkExportMetalObjectsInfoEXT oi = { .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT, .pNext = &ti };
@@ -2850,7 +2987,7 @@ int video_frame(void) {
             text(toast_px, w, h, (w - 8 * ks * (int)strlen(toast_text)) / 2, 3 * ks, toast_text, 0xffffff, ks);
             memcpy(up_ptr + UP_TOAST, toast_px, (size_t)w * h * 4); upload(&tex_toast, UP_TOAST); toast_dirty = 0;
         }
-        const int fsr = opt_filter == F_FSR, layered = hdr_mode || stereo_mode, eyes = stereo_mode ? 2 : 1;
+        const int fsr = opt_filter == F_FSR, layered = hdr_mode || stereo_mode || (p2 && view_layered), eyes = stereo_mode ? 2 : 1;
         Rect rt_r = rt;   /* (FSR rounds each to whole pixels) */
         if (fsr) {
             vk_mark(cmdbuf, VKM_FSR, frame_mark);
@@ -2899,11 +3036,31 @@ int video_frame(void) {
         vk_mark(cmdbuf, VKM_MENU, frame_mark);
         msr_overlay_draw(cmdbuf, eye_w(), eye_h());   /* the settings, the FPS counter, the hints: last */
         end_pass();
-        if (layered) {   /* HDR, stereo: each eye's picture with the interface over it, into the swapchain image (stereo: its half) */
+        if (p2) {   /* player 2's game: the picture (and the interface, for HDR) into the memory shared with player 1's */
+            const int place = local_picture_next();
+            barrier_img(target.img, layered ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+            VkBufferImageCopy out = p2_region(place, 0, 0, 0);
+            vkCmdCopyImageToBuffer(cmdbuf, target.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, p2_buf.buffer, 1, &out);
+            if (layered) {
+                barrier_img(ui_layer.img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+                out = p2_region(place, 1, 0, 0);
+                vkCmdCopyImageToBuffer(cmdbuf, ui_layer.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, p2_buf.buffer, 1, &out);
+            }
+            VkMemoryBarrier hb = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT };
+            vkCmdPipelineBarrier(cmdbuf, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hb, 0, NULL, 0, NULL);
+        } else if (layered) {   /* HDR, stereo: each eye's picture with the interface over it, into the swapchain image (stereo: its half) */
+            if (split && p2_place >= 0)   /* local co-op: player 2's picture and interface, as images for the same */
+                for (int i = 0; i < 2; i++) {
+                    barrier_img(p2_img[i].img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+                    const VkBufferImageCopy in = p2_region(p2_place, i, 0, 0);
+                    vkCmdCopyBufferToImage(cmdbuf, p2_buf.buffer, p2_img[i].img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &in);
+                    barrier_img(p2_img[i].img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+                }
             barrier_img(ui_layer.img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
             barrier_img(sc_images[idx], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
             vk_mark(cmdbuf, VKM_HDR, frame_mark);
-            begin_pass_view(sc_views[idx], sc_format, sc_extent, eye_band() ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE, 1);   /* (a band: black around it) */
+            begin_pass_view(sc_views[idx], sc_format, sc_extent, eye_band() || split ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE, 1);   /* (a band: black around it) */
             float pk, pp; msr_hdr(&pk, &pp); if (pk <= 0) pk = disp_peak; if (pp <= 0) pp = disp_paper;
             /* the knee (the SDR luminance where the highlights' expansion starts) and how far it moves them toward white:
                hdr.frag expand(); PWR_HDR_KNEE, PWR_HDR_DESAT for comparisons */
@@ -2915,11 +3072,16 @@ int video_frame(void) {
             float depth; int swap_eyes = 0;
             if (stereo_mode) msr_stereo(&depth, &swap_eyes);
             vkCmdBindPipeline(cmdbuf, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_hdr);
-            for (int eye = 0; eye < eyes; eye++) {
-                const float x0 = !stereo_mode ? -1.f : (eye ^ (swap_eyes != 0)) ? 0.f : -1.f, x1 = !stereo_mode ? 1.f : x0 + 1.f;
-                const float y1 = (float)eye_h() / (float)sc_extent.height;   /* (a band: the middle half) */
-                Push hp = { { x0, -y1, x1, y1 }, { W, H, 1, 1 }, { hdr_mode, srgb, 0, 0 }, { extra[0], extra[1], extra[2], extra[3] } };
-                VkDescriptorImageInfo ii[2] = { { smp_linear, eye ? target_r.view : target.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }, { smp_linear, ui_layer.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } };
+            for (int eye = 0; eye < (split ? p2_place >= 0 ? 2 : 1 : eyes); eye++) {   /* (split: player 1's view, player 2's) */
+                float x0 = !stereo_mode ? -1.f : (eye ^ (swap_eyes != 0)) ? 0.f : -1.f, x1 = !stereo_mode ? 1.f : x0 + 1.f;
+                float y1 = (float)eye_h() / (float)sc_extent.height, y0 = -y1;   /* (a band: the middle half) */
+                if (split) {
+                    const float vw = 2.f * W / (float)sc_extent.width, vh = 2.f * H / (float)sc_extent.height;
+                    x0 = eye && split == 1 ? 1.f - vw : -1.f; x1 = x0 + vw;
+                    y0 = eye && split == 2 ? 1.f - vh : -1.f; y1 = y0 + vh;
+                }
+                Push hp = { { x0, y0, x1, y1 }, { W, H, 1, 1 }, { hdr_mode, srgb, 0, 0 }, { extra[0], extra[1], extra[2], extra[3] } };
+                VkDescriptorImageInfo ii[2] = { { smp_linear, !eye ? target.view : split ? p2_img[0].view : target_r.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }, { smp_linear, eye && split ? p2_img[1].view : ui_layer.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } };
                 VkWriteDescriptorSet wds[2] = { { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[0] },
                                                 { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[1] } };
                 vk_push(&push_arena, cmdbuf, VK_PIPELINE_BIND_POINT_GRAPHICS, play_hdr, 0, 2, wds);
@@ -2933,7 +3095,17 @@ int video_frame(void) {
             barrier_img(target.img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
             barrier_img(sc_images[idx], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
             VkImageCopy ic = { .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-                               .extent = { sc_extent.width, sc_extent.height, 1 } };
+                               .extent = { (uint32_t)W, (uint32_t)H, 1 } };
+            if (split) {   /* local co-op: black, then each player's view in its half */
+                const VkClearColorValue black = { .float32 = { 0, 0, 0, 1 } }; const VkImageSubresourceRange all = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+                vkCmdClearColorImage(cmdbuf, sc_images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
+                barrier_img(sc_images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+                if (p2_place >= 0) {
+                    uint32_t w, h, x2, y2; split_views(split, &w, &h, &x2, &y2);
+                    const VkBufferImageCopy in = p2_region(p2_place, 0, (int32_t)x2, (int32_t)y2);
+                    vkCmdCopyBufferToImage(cmdbuf, p2_buf.buffer, sc_images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &in);
+                }
+            }
             vkCmdCopyImage(cmdbuf, target.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sc_images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ic);
         }
 #ifdef __ANDROID__
@@ -2946,7 +3118,7 @@ int video_frame(void) {
         VkBufferImageCopy cp = { .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageExtent = { sc_extent.width, sc_extent.height, 1 } };
         vkCmdCopyBufferToImage(cmdbuf, stage, sc_images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
     }
-    barrier_img(sc_images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0);
+    if (!p2) barrier_img(sc_images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0);
     vk_mark(cmdbuf, VKM_FRAME_END, frame_mark);
     vkEndCommandBuffer(cmdbuf);
     VkPipelineStageFlags ws = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -2958,6 +3130,21 @@ int video_frame(void) {
 #endif
     VkSubmitInfo sub = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = 1 + (uint32_t)bottom_out, .pWaitSemaphores = waits, .pWaitDstStageMask = wss,
         .commandBufferCount = 1, .pCommandBuffers = &cmdbuf, .signalSemaphoreCount = 1 + (uint32_t)bottom_out, .pSignalSemaphores = signals };
+    if (p2) {   /* player 2's game: submitted, finished, handed over; nothing to present */
+        sub.waitSemaphoreCount = sub.signalSemaphoreCount = 0;
+        queue_acquire();
+        if (vkQueueSubmit(queue, 1, &sub, fence) == VK_ERROR_DEVICE_LOST) vk_diag_lost("a frame's submission");
+        if (gpu_ok && vk_hw) pica_vk_scan_lock(0);
+        queue_release();
+        stage_set(STAGE_MAIN, "waiting for the GPU to finish player 2's picture");
+        if (vk_wait_fences(dev, 1, &fence) == VK_SUCCESS) {
+            split_out(&p2_buf, (size_t)local_picture_next() * p2_pics.place, (size_t)p2_pics.w * p2_pics.h * 4 * (size_t)p2_pics.layers);
+            local_picture_done();
+            g_vid_presented++;
+        }
+        stage_set(STAGE_MAIN, stage_was);
+        return 1;
+    }
     stage_set(STAGE_MAIN, "waiting for the Vulkan queue (the GX thread submits on it too)");
     queue_acquire();   /* (any GX submissions kept go first, in order) */
     stage_set(STAGE_MAIN, "submitting the frame");

@@ -21,6 +21,9 @@
 // partner (one who cannot show it is told so, 'X', and stops trying): a stranger from the list cannot take the place
 // of the partner whose game is starting.
 // The log names no address and shows two characters of a room code.
+//
+// Local co-op (CoopLink::local, ../local_coop.h): none of that. The partner's game is on this computer, and the same two
+// channels are in memory both share, read and written as the game asks (Pump); it is there as long as its program runs.
 // Tests: PWR_COOP_LAG=<ms>[:<loss %>] what this side sends goes that much later, and that share of the "play" datagrams
 // is lost; PWR_COOP_SERVICE=<wss url> another room service; PWR_COOP_CODE_FILE=<path> the host writes its code there.
 #include <algorithm>
@@ -39,6 +42,7 @@
 #else
 #include <sys/select.h>
 #endif
+#include "../local_coop.h"
 #include "../netrelay.h"
 #include "coop_net.h"
 
@@ -103,6 +107,9 @@ int lag_ms = 0, loss_percent = 0;
 std::mt19937 dice{0x5eed};
 struct Late { double at; int channel; std::string data; };
 std::deque<Late> late;
+// local co-op
+std::deque<std::string> backlog;   // "ctrl" messages there was no room for yet
+unsigned local_number = 0;         // which start of player 2's game this is linked with
 
 std::string Code2() { return code.size() >= 2 ? code.substr(0, 2) + "...." : "--"; }
 
@@ -202,6 +209,13 @@ std::string ServiceWhy(const std::string& why) {
 
 // ---- sending (under lock) ----
 void Put(int channel, const std::string& data) {
+    if (how.local) {
+        if (!up) return;
+        if (channel == 1) { local_link_put(1, data.data(), static_cast<int>(data.size())); return; }   // (full: lost, as on the way)
+        backlog.push_back(data);
+        while (!backlog.empty() && local_link_put(0, backlog.front().data(), static_cast<int>(backlog.front().size()))) backlog.pop_front();
+        return;
+    }
     if (!up || !pc) return;
     if (lag_ms > 0) { late.push_back({Now() + lag_ms / 1000.0, channel, data}); return; }
     nr_pc_send(pc, channel, data.data(), static_cast<int>(data.size()));
@@ -404,6 +418,29 @@ void FromPartnerPlay(const std::uint8_t* data, int size) {
     if (h.number > last_number) last_number = h.number;
     states.emplace_back(reinterpret_cast<const char*>(data), static_cast<std::size_t>(size));
     while (states.size() > 64) states.pop_front();
+}
+// Local co-op: the partner's game looked for, what came taken in, what waits sent (under lock)
+void Pump() {
+    if (!how.local || phase == Phase::Off) return;
+    const bool there = local_link_up() != 0;
+    if (there && (!up || local_number != local_link_number())) {
+        up = true;
+        local_number = local_link_number();
+        phase = Phase::Linked;
+        ++partners;
+        messages.clear(); services.clear(); states.clear(); assembling.clear(); backlog.clear();
+        std::fprintf(stderr, "coop: linked with the other player's game on this computer\n");
+    } else if (!there && up) {
+        up = false;
+        phase = Phase::Waiting;
+        std::fprintf(stderr, "coop: the other player's game is gone\n");
+    }
+    if (!up) return;
+    heard = Now();
+    while (!backlog.empty() && local_link_put(0, backlog.front().data(), static_cast<int>(backlog.front().size()))) backlog.pop_front();
+    static std::uint8_t data[PartSize + 64];
+    for (int n; (n = local_link_get(0, data, sizeof data)) > 0;) FromPartnerCtrl(data, n);
+    for (int n; (n = local_link_get(1, data, sizeof data)) > 0;) FromPartnerPlay(data, n);
 }
 // The list of open games: {t: "rooms", rooms: [{code, name, players, max, info}, ...]}
 void TakeRooms(const std::string& j) {
@@ -624,6 +661,14 @@ std::string coop_net_clean_code(const std::string& typed) {
 
 bool coop_net_open(const CoopLink& link) {
     coop_net_close();
+    if (link.local) {
+        const std::lock_guard<std::mutex> guard(lock);
+        how = link;
+        trouble.clear();
+        up = false;
+        phase = Phase::Waiting;
+        return true;
+    }
     if (!nr_available()) { std::fprintf(stderr, "coop: online co-op is not in this build (no tools/build_netdeps.sh libraries)\n"); return false; }
     const std::string joining = link.host ? "" : coop_net_clean_code(link.code);
     if (!link.host && joining.empty()) { std::fprintf(stderr, "coop: that is no join code\n"); return false; }
@@ -664,6 +709,14 @@ void coop_net_close() {
     {
         const std::lock_guard<std::mutex> guard(lock);
         if (phase == Phase::Off) return;
+        if (how.local) {
+            up = false;
+            phase = Phase::Off;
+            how = {};
+            backlog.clear();
+            trouble.clear();
+            return;
+        }
         linked = up;
         if (linked) Put(0, std::string(1, Bye));
     }
@@ -687,8 +740,14 @@ void coop_net_close() {
     trouble.clear();
 }
 
+bool coop_net_local() {
+    const std::lock_guard<std::mutex> guard(lock);
+    return how.local && phase != Phase::Off;
+}
+
 bool coop_net_linked() {
     const std::lock_guard<std::mutex> guard(lock);
+    Pump();
     return up && Now() - heard < Silent;
 }
 
@@ -713,6 +772,7 @@ std::string coop_net_status() {
     case Phase::Off: return "Off";
     case Phase::Failed: return trouble;
     case Phase::Linked: {
+        if (how.local) return "Linked with the other player on this computer";
         char route[16], text[96];
         int rtt = -1;
         nr_pc_route(pc, route, sizeof route, &rtt);
@@ -724,6 +784,7 @@ std::string coop_net_status() {
     case Phase::Opening: return "Opening your game to a partner...";
     default: break;
     }
+    if (how.local) return "Waiting for the other player's game";
     if (how.host) return phase == Phase::Connecting ? "Your partner is connecting..."
                          : Now() < reserved_until ? "Waiting for your partner's game to start"
                                                   : "Waiting for your partner";
@@ -741,6 +802,7 @@ void coop_net_send(const void* data, int size) {
 
 int coop_net_receive(void* data, int size) {
     const std::lock_guard<std::mutex> guard(lock);
+    Pump();
     if (states.empty()) return 0;
     const std::string next = std::move(states.front());
     states.pop_front();
@@ -761,6 +823,7 @@ void coop_net_say(const std::string& message) {
 
 bool coop_net_hear(std::string& message, bool service) {
     const std::lock_guard<std::mutex> guard(lock);
+    Pump();
     std::deque<std::string>& from = service ? services : messages;
     if (from.empty()) return false;
     message = std::move(from.front());

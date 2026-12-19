@@ -228,9 +228,11 @@ static FILE *wavf; static uint32_t wav_frames;
 #define FADE 256u
 static volatile float volume = 1.f;   /* the settings overlay's Volume (--volume) */
 void dsp_set_volume(float v) { volume = v < 0 ? 0 : v > 1 ? 1 : v; }
+static volatile float share = 1.0f;      /* of it: player 2's game in local co-op (msr/coop.cpp) */
+void dsp_set_share(float v) { share = v < 0 ? 0 : v > 1 ? 1 : v; }
 #define BLOCK 512                        /* frames given to SDL at a time (16 ms) */
 static void audio_block(int16_t *o, int n) {
-    static int playing; const float g = volume;
+    static int playing; const float g = volume * share;
     {   /* PWR_AUDIO_LATE=<n>:<ms> (a test): every n-th call that much late, as with a device whose signals come unevenly */
         static int every = -1, ms, k; if (every < 0) { const char *e = getenv("PWR_AUDIO_LATE"); every = 0; if (e && sscanf(e, "%d:%d", &every, &ms) != 2) every = 0; }
         if (every > 0 && ++k % every == 0) SDL_Delay((Uint32)ms);
