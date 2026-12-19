@@ -9,6 +9,7 @@ extern "C" {
 /* The session's own log in dir (user/logs): the newest 10 kept; stderr (and stdout, when nothing else takes it) goes
    through the writer from here on. 0 when on; else stderr stays as it was given. */
 int log_start(const char *dir);
+void log_name_suffix(const char *suffix);   /* before log_start: at the end of the file's name */
 const char *log_path(void);             /* this session's file, or "" */
 void log_start_lines(void);             /* the log's first lines: the build, how it was started, the folder, the system */
 void log_drive(const char *path, char *out, size_t n);   /* what kind of drive path is on ("a fixed drive D: (NTFS, NVMe)") */

@@ -66,6 +66,7 @@ dump and holds the settings, which are also in an in-game overlay (F1 or Select)
 - Touch controls on phones (Android): a circle pad and buttons on the screen, shown when you touch it; tap the title to start, and the menus' own buttons, files and tabs to use them
 - Sharp interface (off by default): the game's menus, HUD and text with sharp pixels at high resolutions
 - Suit colors: Samus's armor, helmet, visor and arm cannon in the colors you like, for each suit ([Suit colors](#suit-colors))
+- Local co-op for two on one computer: split screen, each with their own controller ([Local co-op](#local-co-op))
 - Online co-op for two: see each other, share items and Metroids, fight together ([Online co-op](#online-co-op))
 - Discord Rich Presence: your Discord profile shows the area you're in and the Metroids left (on by default; a switch on the Game tab turns it off)
 - Bug reports from the REPORT tab (in the launcher and in the game's menu), sent to Issues with the log of the session you choose
@@ -505,6 +506,35 @@ mods is refused. A state keeps the game's saves with it: loading it puts them ba
 as they were when you made it, so the game's progress and its saves always match.
 The saves it replaces go to `msr/save-backups` first (the newest 10 such backups
 are kept).
+
+## Local co-op
+
+Two players on one computer, with the window split between them. It is the same shared world as [online co-op](#online-co-op)
+below: the same enemies, items, Metroids and events, each player with their own energy, ammunition and suit colors, and an
+arrow to the other while they are out of view. It needs no internet connection.
+
+**To start:** open the **CO-OP** tab, in the launcher or in the game's menu, and choose **Play together here**. Play on as
+usual: as soon as you are in a level, player 2 appears beside you and the window splits. Player 2 needs no save file and
+sees no title screen.
+
+**Controllers:** you keep what you started with, the keyboard and mouse or a controller. The first button on another
+controller makes it player 2's. On the **CO-OP** tab you can swap the two, or give player 2 the keyboard and mouse.
+
+**Split screen:** side by side on an ultrawide window, top and bottom on any other; the **CO-OP** tab has both to choose from.
+
+Good to know:
+
+- Your save is the one that counts: what either of you finds is in it once you use a save station.
+- Player 2 has their own menu (the Back button) for their controls, suit colors and name, which are kept for the next time.
+  The other settings are yours.
+- **Bring player 2 to you** on your tab, or **Go to player 1** on theirs, puts player 2 beside you, also from another area.
+- Player 2 can leave and join again at any time; your game goes on.
+- Player 2 starts with your map. After that, each map shows where its own player has been.
+- You hear your game's music. Player 2's game plays their sounds only.
+- It runs the game twice, so it needs about twice the processor and graphics power. It needs the Vulkan renderer, and is not
+  in the Android app.
+- Save states are off while you play together. It does not work in 3DS mode, or with Randovania or another mod that changes
+  the game's code.
 
 ## Online co-op
 

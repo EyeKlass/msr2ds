@@ -2687,6 +2687,10 @@ std::vector<Snapshot::SessionLog> ScanLogs() {
             names.push_back(name);
     }
     std::sort(names.rbegin(), names.rend());   // (named by the date and time each started)
+    // local co-op: player 2's game starts after player 1's, and its log goes below that one's (the newest is chosen first)
+    const auto second = [](const std::string& name) { return name.size() > 12 && name.compare(name.size() - 12, 12, "-player2.log") == 0; };
+    for (std::size_t i = names.size(); i-- > 0;)
+        if (second(names[i])) for (std::size_t k = i; k + 1 < names.size(); ++k) { std::swap(names[k], names[k + 1]); if (!second(names[k])) break; }
     const auto day = [](std::time_t t) {
         char b[16];
         std::strftime(b, sizeof b, "%Y-%m-%d", std::localtime(&t));
@@ -2709,6 +2713,7 @@ std::vector<Snapshot::SessionLog> ScanLogs() {
         } else {
             l.when = name;
         }
+        if (second(name)) l.when += " (player 2's game)";
         const LogSummary s = Summarize(LogLines(ReadText(LogsFolder() / FromUtf8(name))));
         if (l.current) {   // playing now: how long so far, from when it started (its name), and where
             if (!time.empty()) l.when = "This session, started " + time;
@@ -3156,6 +3161,15 @@ void CoopTo(Snapshot& s) {
     s.coop_open_to_anyone = view.open_to_anyone;
     s.coop_name = view.name;
     s.coop_looking = view.looking;
+    s.local_possible = view.local_possible;
+    s.local_on = view.local.on != 0;
+    s.local_second = view.local.role == LOCAL_PLAYER2;
+    s.local_here = view.local.here != 0;
+    s.local_screen = view.local_screen;
+    s.local_keyboard = view.local_keyboard;
+    s.local_player1 = view.local.player1;
+    s.local_player2 = view.local.player2;
+    s.local_note = view.local.note;
     s.coop_rooms.clear();
     for (const CoopRoom& r : view.rooms) s.coop_rooms.push_back({r.code, r.name, r.players, r.max, r.same});
 }
@@ -3327,6 +3341,7 @@ extern "C" void msr_launcher_action(int kind, const char* text) {
     case Kind::CoopName: coop_menu_name(text ? text : ""); break;
     case Kind::CoopBrowse: coop_menu_browse(); break;
     case Kind::CoopJoinAny: coop_menu_join_any(); break;
+    case Kind::CoopLocal: coop_menu_local(); break;
     case Kind::CoopCopyCode:
         if (const std::string code = coop_menu_view().code; !code.empty()) SDL_SetClipboardText(code.c_str());
         break;

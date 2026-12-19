@@ -29,6 +29,7 @@
 #include "msr/overlay.h"
 #ifdef MSR_NATIVE
 #include "../../native/runtime/msr/coop_looks.h"
+#include "../../native/runtime/local_coop.h"
 #endif
 #include "msr/presentation.h"
 #ifdef MSR_NATIVE
@@ -548,7 +549,8 @@ PlayerSettings PlayerSettings::AsPlayed() const {
     if (!Presentation::original.load(std::memory_order_relaxed)) {
         if (Presentation::coop.load(std::memory_order_relaxed)) {
             s.widescreen = true;
-            s.ultrawide = s.fill_16_10 = s.aspect_4_3 = false;
+            s.ultrawide = s.fill_16_10 = Presentation::split.load(std::memory_order_relaxed);
+            s.aspect_4_3 = false;
             s.camera_zoom = 1.f;
         }
         return s;
@@ -972,6 +974,7 @@ void Overlay::BuildFrame(std::uint32_t width, std::uint32_t height, void (*new_f
     }
     if (!launching) DrawShaderBuild(scale, static_cast<float>(width), static_cast<float>(height));
     if (!launching && !building) DrawPartner(static_cast<float>(width), static_cast<float>(height));
+    if (!launching && !building && !show) DrawNeedsPad(static_cast<float>(width), static_cast<float>(height));
     if (GetPlayerSettings().show_fps && !launching) {
         DrawFps(scale, static_cast<float>(width));
     }
@@ -1516,6 +1519,27 @@ void Overlay::DrawPartner(float width, float height) {
     const float o = std::max(1.f, size * .06f);
     for (int i = 0; i < 8; ++i) draw->AddText(font, size, {at.x + o * std::cos(i * .785f), at.y + o * std::sin(i * .785f)}, shade, tag.name.c_str());
     draw->AddText(font, size, at, color, tag.name.c_str());
+#else
+    (void)width; (void)height;
+#endif
+}
+
+/// Local co-op: player 2's half asks for their controller until one is theirs
+void Overlay::DrawNeedsPad(float width, float height) {
+#ifdef MSR_NATIVE
+    if (!local_needs_pad()) return;
+    auto* draw = ImGui::GetForegroundDrawList();
+    ImFont* font = Theme::title_font ? Theme::title_font : ImGui::GetFont();
+    const char* lines[] = {"PLAYER 2", "Press a button on your controller"};
+    const float sizes[] = {std::max(height * .06f, 24.f), std::max(height * .04f, 18.f)};
+    float y = height * .5f - sizes[0];
+    const float half = std::min(width * .46f, sizes[1] * 11.f);
+    draw->AddRectFilled({width * .5f - half, y - sizes[0] * .6f}, {width * .5f + half, y + sizes[0] * 1.3f + sizes[1] * 1.6f}, IM_COL32(4, 18, 34, 225), sizes[0] * .2f);
+    for (int i = 0; i < 2; ++i) {
+        const ImVec2 w = font->CalcTextSizeA(sizes[i], FLT_MAX, 0.f, lines[i]);
+        draw->AddText(font, sizes[i], {std::floor((width - w.x) * .5f), std::floor(y)}, i ? IM_COL32(222, 240, 255, 255) : Theme::Orange, lines[i]);
+        y += sizes[i] * 1.3f;
+    }
 #else
     (void)width; (void)height;
 #endif
@@ -2992,7 +3016,107 @@ void Overlay::DrawSaveSync(const LauncherSnapshot& l, float label_width) {
 
 // The CO-OP tab (native/runtime/msr/coop_menu.cpp): two players in one world, each in their own game. The host shows a
 // join code; the partner types it in the launcher.
+void Overlay::DrawCoopName(const LauncherSnapshot& l, float label_width) {
+    Label("Your name", label_width);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (!coop_name_editing) std::snprintf(coop_name_input.data(), coop_name_input.size(), "%s", l.coop_name.c_str());
+    ImGui::InputTextWithHint("##coopname", "Player", coop_name_input.data(), 17);
+    coop_name_editing = ImGui::IsItemActive();
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        Act(OverlayAction::Kind::CoopName, 0, coop_name_input.data());
+    }
+    Note("Your partner sees it beside the arrow that points to you.");
+}
+
+// Local co-op (native/runtime/local_coop.h): two players on this computer, the window split between them. Player 2's
+// own menu has only what is theirs.
+void Overlay::DrawLocalCoop(const LauncherSnapshot& l, float label_width, const std::function<void()>& default_focus) {
+    using Kind = OverlayAction::Kind;
+    const ImVec4 good{.53f, .89f, .6f, 1.f}, bad{1.f, .55f, .45f, 1.f}, accent{.43f, .8f, .98f, 1.f};
+    const ImVec2 wide{-FLT_MIN, 0.f};
+    Section("TWO PLAYERS ON THIS COMPUTER");
+    if (l.local_second) {
+        ImGui::TextColored(good, "You are player 2.");
+        DrawCoopName(l, label_width);
+        Note("Your controls and suit colors are your own: the Controls tab, and Suit colors on the Game tab. The rest follows "
+             "player 1's settings at each start.");
+        if (ImGui::Button("Go to player 1", wide)) {
+            Act(Kind::CoopLocalBring);
+            SetVisible(false);
+        }
+        default_focus();
+        if (ImGui::Button("Leave the game", wide)) Act(Kind::CoopLocalStop);
+        return;
+    }
+    if (!l.local_possible) {
+        Note("Local co-op needs the Vulkan renderer (the Display tab) on a PC or a Mac.");
+        return;
+    }
+    if (!l.local_note.empty()) {
+        ImGui::PushTextWrapPos(0.f);
+        ImGui::TextColored(bad, "%s", l.local_note.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    if (l.local_on) {
+        ImGui::TextColored(l.local_here ? good : accent, "%s", l.local_here ? "Player 2 is in the game." : "Player 2 is on the way. They join you as soon as you are in a level.");
+        Label("Player 1", label_width);
+        ImGui::TextUnformatted(l.local_player1.c_str());
+        Label("Player 2", label_width);
+        ImGui::TextUnformatted(l.local_player2.empty() ? "Press a button on their controller" : l.local_player2.c_str());
+        if (ImGui::Button("Swap the controls", wide)) Act(Kind::CoopLocalSwap);
+        if (!l.local_here) default_focus();
+        ImGui::BeginDisabled(!l.local_here);
+        if (ImGui::Button("Bring player 2 to you", wide)) {
+            Act(Kind::CoopLocalBring);
+            SetVisible(false);
+        }
+        if (l.local_here) default_focus();
+        ImGui::EndDisabled();
+    } else {
+        ImGui::BeginDisabled((l.active && !l.can_play) || l.coop_on || !l.coop_available);
+        if (ImGui::Button(l.active ? "Play together here (starts the game)" : "Play together here", wide)) {
+            Act(Kind::CoopLocal);
+            if (!l.active) SetVisible(false);
+        }
+        default_focus();
+        ImGui::EndDisabled();
+        Note(l.coop_on ? "End the online co-op first."
+                       : "Split screen: player 2 joins the file you play, with their own controller. Your save is the one that counts.");
+    }
+    static constexpr const char* screens[] = {"Best for the window", "Side by side", "Top and bottom"};
+    Label("Split screen", label_width);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::BeginCombo("##localscreen", screens[std::clamp(l.local_screen, 0, 2)])) {
+        for (int i = 0; i < 3; ++i) {
+            if (ImGui::Selectable(screens[i], l.local_screen == i)) Act(Kind::CoopLocalScreen, i);
+            if (l.local_screen == i) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    Label("Player 2 uses", label_width);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    static constexpr const char* devices[] = {"A controller", "The keyboard and mouse"};
+    if (ImGui::BeginCombo("##localdevice", devices[l.local_keyboard])) {
+        for (int i = 0; i < 2; ++i) {
+            if (ImGui::Selectable(devices[i], l.local_keyboard == (i == 1))) Act(Kind::CoopLocalKeyboard, i);
+            if (l.local_keyboard == (i == 1)) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    if (!l.local_on) Note("You keep what you start the game with. The first button on another controller makes it player 2's.");
+    if (l.local_on && ImGui::Button("End the local co-op", wide)) Act(Kind::CoopLocalStop);
+}
+
 void Overlay::DrawCoop(const LauncherSnapshot& l, float label_width, const std::function<void()>& default_focus) {
+    DrawLocalCoop(l, label_width, default_focus);
+    if (l.local_on || l.local_second) {
+        Section("HOW IT WORKS");
+        Note("You share items, Metroids, DNA and the levels' events; each has their own energy and ammunition. You see the same "
+             "enemies, and either of you can kill them. An arrow points to the other player while they are out of your view. "
+             "Save states are off while you play together.");
+        DrawModsFooter(ModsCopy(), "");
+        return;
+    }
     const ImVec4 good{.53f, .89f, .6f, 1.f}, bad{1.f, .55f, .45f, 1.f}, accent{.43f, .8f, .98f, 1.f};
     const auto wrapped = [](const ImVec4& color, const std::string& text) {
         ImGui::PushTextWrapPos(0.f);
@@ -3035,20 +3159,11 @@ void Overlay::DrawCoop(const LauncherSnapshot& l, float label_width, const std::
         if (!l.coop_hosting || l.coop_code.empty()) default_focus();
     } else {
         note();
-        Label("Your name", label_width);
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        if (!coop_name_editing) std::snprintf(coop_name_input.data(), coop_name_input.size(), "%s", l.coop_name.c_str());
-        ImGui::InputTextWithHint("##coopname", "Player", coop_name_input.data(), 17);
-        coop_name_editing = ImGui::IsItemActive();
-        if (ImGui::IsItemDeactivatedAfterEdit()) {
-            Act(OverlayAction::Kind::CoopName, 0, coop_name_input.data());
-        }
-        Note("Your partner sees it beside the arrow that points to you.");
+        DrawCoopName(l, label_width);
         ImGui::BeginDisabled(l.active && !l.can_play);
         if (ImGui::Button(l.active ? "Host a game (starts the game)" : "Host a game", {-FLT_MIN, 0.f})) {
             Act(OverlayAction::Kind::CoopHost);
         }
-        default_focus();
         ImGui::EndDisabled();
         Note("Your partner joins the file you play. You get a join code for them.");
         Label("Open to anyone", label_width);

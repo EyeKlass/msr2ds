@@ -4,6 +4,8 @@
 // touched. The game then links again (the environment's MSR_COOP: host or join, MSR_COOP_CODE, MSR_COOP_TOKEN; hosting:
 // MSR_COOP_PUBLIC, MSR_COOP_NAME). Open to anyone, the host's game is in the launcher's list of open games under the
 // name chosen here; the choice and the name are kept in user/msr/coop.txt.
+// Local co-op (../local_coop.h): the game starts player 2's by itself (MSR_COOP=local; MSR_LOCAL_PAD, the controller the
+// launcher's button was pressed with, is player 1's). Player 2's game keeps its name in coop-player2.txt.
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -18,7 +20,11 @@
 #include <random>
 #include <utility>
 #include <vector>
+#include <SDL3/SDL.h>
 #include "coop_menu.h"
+
+extern "C" unsigned video_pad_in_use(void);   // video.c
+extern "C" int video_split_possible(void);
 
 namespace fs = std::filesystem;
 namespace {
@@ -30,6 +36,8 @@ bool on = false;         // hosting or joining
 CoopLink the_link;    // (not "link": the system has a function of that name, and Android's headers bring it in)
 std::string note, last_status;
 bool open_to_anyone = false;
+bool local = false;         // the launcher: the game about to start is for two players here
+LocalView local_seen{};
 std::string name;        // in the list of open games
 double browse_until = 0;
 std::vector<CoopRoom> rooms;
@@ -82,10 +90,12 @@ std::string CleanName(const std::string& typed) {
     while (!out.empty() && out.front() == ' ') out.erase(0, 1);
     return out;
 }
+fs::path OptionsFile() { return user / "msr" / (local_role() == LOCAL_PLAYER2 ? "coop-player2.txt" : "coop.txt"); }
 void SaveOptions() {   // under lock
     std::error_code e;
     fs::create_directories(user / "msr", e);
-    std::ofstream(user / "msr" / "coop.txt") << "open_to_anyone=" << (open_to_anyone ? 1 : 0) << "\nname=" << name << "\n";
+    std::ofstream(OptionsFile()) << "open_to_anyone=" << (open_to_anyone ? 1 : 0) << "\nname=" << name << "\nlocal_screen=" << local_screen()
+                                 << "\nlocal_keyboard=" << local_keyboard() << "\n";
 }
 std::string NewToken() {
     std::random_device random;
@@ -99,7 +109,7 @@ std::string NewToken() {
 std::string coop_clean_name(const std::string& typed) { return CleanName(typed); }
 std::string coop_menu_own_name() {
     const std::lock_guard<std::mutex> guard(lock);
-    return !name.empty() ? name : the_link.host ? "Player 1" : "Player 2";
+    return !name.empty() ? name : local_role() == LOCAL_PLAYER1 || (the_link.host && local_role() == LOCAL_NONE) ? "Player 1" : "Player 2";
 }
 
 std::string coop_pack_save() {
@@ -169,13 +179,15 @@ void coop_menu_start(const std::string& user_folder, bool game) {
     const std::lock_guard<std::mutex> guard(lock);
     user = Path(user_folder);
     in_game = game;
-    std::ifstream options(user / "msr" / "coop.txt");
+    std::ifstream options(OptionsFile());
     for (std::string line; std::getline(options, line);) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.rfind("open_to_anyone=", 0) == 0) open_to_anyone = line.substr(15) == "1";
         if (line.rfind("name=", 0) == 0) name = CleanName(line.substr(5));
+        if (line.rfind("local_screen=", 0) == 0) local_set_screen(std::atoi(line.c_str() + 13));
+        if (line.rfind("local_keyboard=", 0) == 0) local_set_keyboard(line.substr(15) == "1");
     }
-    if (game && !Env("MSR_COOP").empty()) {   // started by the launcher for it: the game opens the link itself (coop.cpp)
+    if (game && !Env("MSR_COOP").empty() && Env("MSR_COOP") != "local") {   // started by the launcher for it: the game opens the link itself (coop.cpp)
         on = true;
         the_link.host = Env("MSR_COOP") == "host";
         the_link.code = Env("MSR_COOP_CODE");
@@ -187,7 +199,10 @@ void coop_menu_start(const std::string& user_folder, bool game) {
 
 bool coop_menu_changed() {
     const std::string status = coop_net_status();
+    LocalView now;
+    local_view(&now);
     const std::lock_guard<std::mutex> guard(lock);
+    if (std::memcmp(&now, &local_seen, sizeof now) != 0) { local_seen = now; changed = true; }
     if (status != last_status) { last_status = status; changed = true; }
     return changed;
 }
@@ -212,6 +227,10 @@ CoopView coop_menu_view() {
     view.name = name;
     view.rooms = rooms;
     view.looking = looking_since > 0;
+    view.local = local_seen;
+    view.local_screen = local_screen();
+    view.local_keyboard = local_keyboard() != 0;
+    view.local_possible = video_split_possible() != 0 || local_role() == LOCAL_PLAYER2;
     return view;
 }
 
@@ -231,6 +250,34 @@ void coop_menu_host() {
         opened = the_link;
     }
     coop_game_open(opened);
+}
+
+void coop_menu_local() {
+    const unsigned pad = video_pad_in_use();   // (0: the keyboard and mouse)
+    if (in_game) {
+        local_pad_started(pad);
+        local_start();
+        return;
+    }
+    const char* path = pad ? SDL_GetGamepadPathForID(pad) : nullptr;
+    SetEnv("MSR_LOCAL_PAD", !pad ? "keyboard" : path && *path ? path : "pad");
+    const std::lock_guard<std::mutex> guard(lock);
+    the_link = CoopLink{};
+    local = start = changed = true;
+    note_bad = false;
+    note.clear();
+}
+void coop_menu_local_screen(int how) {
+    local_set_screen(how);
+    const std::lock_guard<std::mutex> guard(lock);
+    changed = true;
+    SaveOptions();
+}
+void coop_menu_local_keyboard(bool yes) {
+    local_set_keyboard(yes);
+    const std::lock_guard<std::mutex> guard(lock);
+    changed = true;
+    SaveOptions();
 }
 
 void coop_menu_join(const std::string& typed) {
@@ -309,6 +356,7 @@ bool coop_menu_tick() {
         const std::string what = Env("PWR_COOP_AUTO");
         if (what == "host") coop_menu_host();
         if (what == "any") coop_menu_join_any();
+        if (what == "local") coop_menu_local();
         if (what.rfind("join:", 0) == 0) coop_menu_join(what.substr(5));
     }
     bool fetch, browse;
@@ -386,19 +434,19 @@ bool coop_menu_tick() {
     const std::lock_guard<std::mutex> guard(lock);
     if (!start) return false;
     start = false;
-    SetEnv("MSR_COOP", the_link.host ? "host" : "join");
-    SetEnv("MSR_COOP_CODE", the_link.host ? "" : the_link.code);
+    SetEnv("MSR_COOP", local ? "local" : the_link.host ? "host" : "join");
+    SetEnv("MSR_COOP_CODE", the_link.host || local ? "" : the_link.code);
     SetEnv("MSR_COOP_PUBLIC", the_link.host && the_link.listed ? "1" : "");
     SetEnv("MSR_COOP_NAME", the_link.host ? the_link.name : "");
     return true;
 }
 
 void coop_menu_started() {
-    for (const char* variable : {"MSR_COOP", "MSR_COOP_CODE", "MSR_COOP_FILE", "MSR_COOP_TOKEN", "MSR_COOP_PUBLIC", "MSR_COOP_NAME"}) SetEnv(variable, "");
+    for (const char* variable : {"MSR_COOP", "MSR_COOP_CODE", "MSR_COOP_FILE", "MSR_COOP_TOKEN", "MSR_COOP_PUBLIC", "MSR_COOP_NAME", "MSR_LOCAL_PAD"}) SetEnv(variable, "");
     const std::lock_guard<std::mutex> guard(lock);
-    if (!the_link.host) { SetEnv("PWR_SAVE_DIR", ""); SetEnv("RECOMP_SAVES_OFF", ""); }
+    if (!the_link.host && !local) { SetEnv("PWR_SAVE_DIR", ""); SetEnv("RECOMP_SAVES_OFF", ""); }
     the_link = CoopLink{};
-    on = false;
+    on = local = false;
     note.clear();
     changed = true;
 }

@@ -48,6 +48,8 @@ constexpr u32 SkeletonAnimator = 0xAC, SkeletonHeld = 0x2C0, AnimatorDirty = 0x3
               TableMade = 0x28;
 // The store of lasting progress (coop_progress.cpp): (store, &hash): a section, made if new; (section's table, &entry):
 // a new entry; (data, offset, 0); (data, bytes, size, 1) at the place sought
+constexpr GameAddr MinimapOf{0x1AE62C}, MapsRead{0x5106AC};   // (HUD): its minimap; (minimap, store): every area's map from the store,
+constexpr u32 GameHud = 0x17FC;                                // as the game does when it reads a save; the HUD's handle in the game object
 constexpr GameAddr StoreSection{0x1C5428}, StoreInsert{0x1DB920}, StoreSeek{0x1D1240}, StoreWrite{0x1D1378};
 
 double Now();   // seconds, steady
@@ -84,6 +86,7 @@ bool IsPartner(u32 actor);
 double PartnerClock();            // the moment, by the partner's clock, her pose shows now (seconds)
 bool PartnerHere();               // she is in this area
 bool PartnerAt(std::array<float, 3>& place);   // where she shows, false when she does not
+bool PartnerStands();             // she shows, and is not the Morph Ball
 void CoopStamp(CoopHeader& header, u8 kind, std::size_t size);   // a datagram's head: its number and time
 u32 ModelBones(u32 actor, u32 most, u32* count, u32* skeleton = nullptr);   // an actor's bone matrices, 0 without a model
 void PoseTaken(CPU* c, u32 skeleton);   // they were written: the model as they have it, its animation held
@@ -92,8 +95,10 @@ void ProgressStart(bool host);
 bool ProgressTick(CPU* c, const std::string& area, bool playing);   // false when no messages may be taken now
 void ProgressMessage(CPU* c, const std::string& message, const std::string& area);
 void ProgressReset();        // a save state was loaded
+bool ProgressSynced();       // both have the same world
+bool ProgressCheckpoint(std::string& area, std::string& start);   // this player's
 // The messages' first byte (coop_net_say)
-enum Message : u8 { HelloMessage = 1, WorldMessage = 2, NewsMessage = 3, ShotMessage = 4, HitMessage = 5, GoneMessage = 6, BoltMessage = 7, LooksMessage = 8 };
+enum Message : u8 { HelloMessage = 1, WorldMessage = 2, NewsMessage = 3, ShotMessage = 4, HitMessage = 5, GoneMessage = 6, BoltMessage = 7, LooksMessage = 8, MapsMessage = 9 };
 // coop_fight.cpp: the partner's shots, the enemies' life
 void FightStart();
 void FightReset();

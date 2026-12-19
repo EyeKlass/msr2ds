@@ -30,6 +30,7 @@
 #include "vk_push.h"
 #include "vk_rp.h"
 #include "vk_wait.h"
+#include "local_coop.h"
 #include "vk_diag.h"
 #include "tex_budget.h"
 #include <stdio.h>
@@ -1607,6 +1608,7 @@ static void *saver(void *arg) {
 /* hand the saves to the saver (0: it is still busy with the last ones; try again later) */
 static int saves_start(int seed, int pc) {
     static int started;
+    if (local_role() == LOCAL_PLAYER2) return 1;   /* player 2's game in local co-op: the files are player 1's */
     pthread_mutex_lock(&sv_lock);
     if (sv_busy) { pthread_mutex_unlock(&sv_lock); return 0; }
     if (!started) { pthread_t th; if (pthread_create(&th, NULL, saver, NULL)) { pthread_mutex_unlock(&sv_lock); return 0; } pthread_detach(th); started = 1; }

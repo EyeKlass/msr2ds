@@ -22,6 +22,7 @@
 #ifndef _WIN32
 #define _GNU_SOURCE   /* glibc's dladdr, Dl_info and REG_RIP (the crash report, crash_report) */
 #endif
+#include "local_coop.h"
 #include "gpu.h"
 #include "runtime.h"
 #include "dump.h"
@@ -290,6 +291,13 @@ static double next_tick(double next, int fps) {
     static int off = -1; if (off < 0) off = getenv("PWR_NO_DISPLAY_SYNC") != NULL;
     static double period, vblank, checked; static int ok, logged;
     double t = now_s();
+    if (local_role() == LOCAL_PLAYER2) {   /* local co-op: player 1's ticks, a little before them, so that each picture is there for theirs */
+        double p1_step, p1_tick, unused;
+        if (!local_clock(&p1_step, &p1_tick, &unused) || fabs(p1_step - step) > step * 0.1 || t - p1_tick > 1.0) return next + step;
+        const double ahead = local_ahead(step);
+        double tick = p1_tick - ahead; tick += floor((next + step - tick) / p1_step + 0.5) * p1_step;
+        return tick < next + step * 0.5 ? tick + p1_step : tick;
+    }
     if (!off && t - checked > 0.5) {
         checked = t; ok = display_timing(&period, &vblank);
         const double hz = video_display_hz();
@@ -936,6 +944,8 @@ int main(int argc, char **argv) {
     }
 #endif
     log_buffered();
+    if (local_prepare(argc, argv) == LOCAL_PLAYER2) log_name_suffix("-player2");   /* started by player 1's game (local_coop.h) */
+    else local_args(argc, argv);
     if (argc == 1) return msr_launcher_main(1);   /* (Play at once when the launcher's Skip the launcher is on) */
     if (argc == 2 && !strcmp(argv[1], "--launcher")) return msr_launcher_main(0);
     if (argc == 2 && !strcmp(argv[1], "--direct")) return msr_launcher_direct();
@@ -945,6 +955,10 @@ int main(int argc, char **argv) {
     /* the log's first lines: which release, build and package this is, how it was started, the folder and the system
        (a player's log said nothing of the release; launcher.log does) */
     log_start_lines();
+    if (local_role() == LOCAL_PLAYER2) {
+        if (local_attach()) { fprintf(stderr, "native: player 2's game: there is no game of player 1's to join\n"); return 3; }
+        dsp_set_share(0);   /* (silent until player 2 is there: msr/coop.cpp) */
+    }
     int scale = 2, fps = 0, volume = 100, packs_given = 0, saving = -1;
     const char *dump = getenv("MSR_DUMP"), *module = NULL, *settings = NULL;
     static char game_path[4096], module_path[4096], save_path[4096];
@@ -954,6 +968,7 @@ int main(int argc, char **argv) {
 #endif
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--play")) continue;   /* the launcher's: the game itself */
+        else if (!strncmp(argv[i], "--player2=", 10)) continue;   /* (local_prepare, above) */
         else if (!strncmp(argv[i], "--started-by=", 13)) continue;   /* (the Android app's main, above) */
         else if (!strcmp(argv[i], "--input=none")) g_input_none = 1;
         else if (!strcmp(argv[i], "--mute")) g_mute = 1;
@@ -1009,6 +1024,7 @@ int main(int argc, char **argv) {
     msr_save_sync_start("user", g_input_none);
     if (!settings) settings = exists("user/msr/settings.ini") ? "user/msr/settings.ini" : "../msr/settings.ini";
     msr_settings_load(settings);
+    if (local_role() == LOCAL_PLAYER2) { void video_split_changed(int on); video_split_changed(1); }   /* its view is one of two */
     if (msr_original_3ds_start()) video_option("layout", "stacked");   /* 3DS mode: both screens as the console has them, in
                                                                           place of the launcher's --layout=single */
     else if (msr_settings_aspect_4_3()) video_option("window_aspect", "4:3");   /* 4:3 mode: a window of its shape */
@@ -1028,7 +1044,7 @@ int main(int argc, char **argv) {
         if (bslash && (!slash || bslash > slash)) slash = bslash;
         snprintf(entries, sizeof entries, "%.*srecomp-jit-entries-%s-native.txt", slash ? (int)(slash - settings + 1) : 0, settings,
                  g_release == MSR_JAPAN ? "japan" : "core");
-        rt_set_entries_file(entries);
+        if (local_role() != LOCAL_PLAYER2) rt_set_entries_file(entries);   /* (player 1's game keeps the list) */
     }
     if (!fps) fps = msr_settings_frame_rate();
     fps = fps_choice(fps);
@@ -1075,8 +1091,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "native: the main thread at the game's threads' priority (nice -8)%s\n", r == 0 ? "" : ": not allowed, left at SDL's -4");
     }
 #endif
+    { const char *c = getenv("MSR_COOP"); if (local_role() == LOCAL_NONE && c && !strcmp(c, "local")) local_start(); }   /* chosen in the launcher */
     double next = now_s(), last_stat = next; unsigned frames = 0;
     while (!*done && g_exit < 0) {
+        if (local_frame()) { g_exit = 0; break; }   /* local co-op: player 2's game ends with player 1's */
         {   /* PWR_HITCH (gsp.c): the longest pass of this loop between two game frames */
             extern double g_main_iter_max_ms; static double prev; double t = now_s();
             if (prev > 0 && (t - prev) * 1e3 > g_main_iter_max_ms) g_main_iter_max_ms = (t - prev) * 1e3;
@@ -1167,7 +1185,7 @@ int main(int argc, char **argv) {
         { double d[4] = { pt1 - pt0, pt2 - pt1, pt3 - pt2, pt4 - pt3 }; for (int i = 0; i < 4; i++) if (d[i] * 1e3 > g_main_part_max[i]) g_main_part_max[i] = d[i] * 1e3; }
         frames++;
         stage_set(STAGE_MAIN, "timing the next tick (the display's refresh, DWM)");
-        next = next_tick(next, fps);   /* VBlank at the frame rate above 60 (the game waits for it); the display's when that is the rate */
+        next = next_tick(next, fps); local_clock_set(1, fps > 60 ? 1.0 / fps : 1.0 / 60.0, next, 0);   /* VBlank at the frame rate above 60 (the game waits for it); the display's when that is the rate */
         stage_set(STAGE_MAIN, NULL);
         double t = now_s();
         if (next > t) k_sleep_ns((int64_t)((next - t) * 1e9));   /* to the microsecond: the game's frame limiter wakes just before it */
@@ -1224,6 +1242,7 @@ int main(int argc, char **argv) {
                 g_vid_wait_fence = g_vid_wait_acquire = g_vid_wait_present = g_vid_wait_queue_gx = 0;
                 g_vid_gap_min = g_vid_gap_max = 0;
             }
+            { unsigned n[3]; if (local_picture_count(n)) fprintf(stderr, "native: local co-op: player 2's pictures: %u new ones shown, %u shown again, %u never shown\n", n[0], n[1], n[2]); }
             { extern void dsp_stats(void); dsp_stats(); extern void gsp_stats(void); gsp_stats(); }
             if (msr_textures_active()) { unsigned nt, nl, nf; msr_textures_stats(&nt, &nl, &nf);
                                          fprintf(stderr, "msr: texture pack: %u loaded of %u, %u unreadable\n", nl, nt, nf); }
@@ -1324,12 +1343,13 @@ int main(int argc, char **argv) {
     fprintf(stderr, "native: %s\n", *done ? "guest main returned" : g_exit == MSR_EXIT_RESTART ? "restart"
                                     : g_exit == MSR_EXIT_LAUNCHER ? "quit to the launcher" : lost ? "the picture lost" : "window closed");
     const char *how = *done ? "the game's main returned" : g_exit == MSR_EXIT_RESTART ? "Restart: the game starts again"
-                      : g_exit == MSR_EXIT_LAUNCHER ? "Quit to the launcher" : lost ? lost_how : "the window was closed";
+                      : g_exit == MSR_EXIT_LAUNCHER ? "Quit to the launcher" : lost ? lost_how : local_role() == LOCAL_PLAYER2 ? "the local co-op ended" : "the window was closed";
     { extern void pica_vk_saves_wait(void); pica_vk_saves_wait(); }   /* a shader cache save under way lands first */
     if (vk_diag_lost_where()) gpu_lost_end(how, 1);   /* (no shutdown: the driver may never let go of it) */
     dsp_audio_end();      /* (its thread runs on: no more calls to SDL) */
     video_shutdown();
     msr_coop_stop();      /* the co-op partner told */
+    local_close();        /* local co-op: player 2's game ended with this one */
     msr_discord_stop();   /* the Discord presence cleared */
     msr_report_stop();    /* a bug report under way stopped (msr/launcher.cpp) */
     recomp_saves_finish();   /* save sync: a save not sent yet goes to the server (a few seconds at most, the window closed) */

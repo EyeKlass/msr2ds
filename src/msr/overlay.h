@@ -361,6 +361,15 @@ struct LauncherSnapshot {
     struct CoopRoom { std::string code, name; int players = 1, max = 2; bool same = true; };
     std::vector<CoopRoom> coop_rooms;   ///< The launcher: the open games (same: the same version of msr2ds)
     bool coop_looking = false;    ///< The launcher: "Join any public room" looks for one
+    /// Local co-op (native/runtime/local_coop.h), on the same tab
+    bool local_possible = true;   ///< Vulkan, not Android
+    bool local_on = false;        ///< Started
+    bool local_second = false;    ///< This is player 2's game
+    bool local_here = false;      ///< Player 2 is in the game
+    int local_screen = 0;         ///< 0 by the window's shape, 1 side by side, 2 top and bottom
+    bool local_keyboard = false;  ///< Player 2 plays with the keyboard and mouse
+    std::string local_player1, local_player2;   ///< What each plays with
+    std::string local_note;       ///< What went wrong
     bool report_tab = false;             ///< The REPORT tab is shown (the launcher; the game's menu once it has the logs)
     bool report_option = false;          ///< Reports can be sent from here (an app to sign in with; a way to reach GitHub)
     std::vector<SessionLog> report_logs; ///< The play sessions' logs, newest first
@@ -454,6 +463,12 @@ struct OverlayAction {
         CoopName,                 ///< msr-native: the name in the list of open games, `text`
         CoopBrowse,               ///< msr-native: the launcher's CO-OP tab shows (the list of open games is wanted)
         CoopJoinAny,              ///< msr-native: join any open game (the fullest that takes a player)
+        CoopLocal,                ///< msr-native: two players on this computer (the launcher's starts the game as well)
+        CoopLocalStop,            ///< msr-native: the end of it; player 2's: they leave
+        CoopLocalScreen,          ///< msr-native: how the window is split, `value` (local_screen)
+        CoopLocalKeyboard,        ///< msr-native: player 2 plays with the keyboard and mouse, `value`
+        CoopLocalSwap,            ///< msr-native: the two players' controls change hands
+        CoopLocalBring,           ///< msr-native: player 2 goes to where player 1 is
     };
     Kind kind;
     EmulatorSettings emulator{};
@@ -528,6 +543,8 @@ private:
                       const std::function<void()>& default_focus, const std::function<void()>& after_play);
     /// The CO-OP tab: hosting, joining, the join code.
     void DrawCoop(const LauncherSnapshot& l, float label_width, const std::function<void()>& default_focus);
+    void DrawLocalCoop(const LauncherSnapshot& l, float label_width, const std::function<void()>& default_focus);
+    void DrawCoopName(const LauncherSnapshot& l, float label_width);
     /// The launcher's REPORT tab: a bug report, sent to GitHub with a play session's log.
     void DrawReport(const LauncherSnapshot& launcher, float label_width,
                     const std::function<void()>& default_focus);
@@ -555,6 +572,7 @@ private:
     bool DrawSuitColors(PlayerSettings& p, bool in_game, float scale, float label_width, bool fresh);   ///< true: changed
     void DrawHint(float scale, float width, float height);
     void DrawFps(float scale, float width);
+    void DrawNeedsPad(float width, float height);   ///< msr-native's local co-op: player 2 has no controller yet
     void DrawPartner(float width, float height);   ///< msr-native's co-op: the way to a partner out of the view
     /// One frame of the menu up to ImGui::Render, after the backend's `new_frame`; the backend then draws it.
     void BuildFrame(std::uint32_t width, std::uint32_t height, void (*new_frame)());

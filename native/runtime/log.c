@@ -345,20 +345,24 @@ static void adopt_old(const char *old, const char *dir, const char *suffix) {
     rename(old, to);
 }
 static int name_cmp(const void *a, const void *b) { return strcmp(*(char *const *)b, *(char *const *)a); }   /* newest first */
+static char g_suffix[24];
+void log_name_suffix(const char *suffix) { snprintf(g_suffix, sizeof g_suffix, "%s", suffix); }
+/* player 2's game in local co-op has logs of its own name: each kind keeps its own newest */
+static int own_kind(const char *name) { return (strstr(name, "-player2") != NULL) == (g_suffix[0] != 0); }
 static void prune(const char *dir, int keep) {   /* the newest `keep` stay */
     char *names[512]; int n = 0;
 #ifdef _WIN32
     char pat[1100]; snprintf(pat, sizeof pat, "%s/" LOG_NAME "*.log", dir);
     WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA(pat, &fd);
     if (h == INVALID_HANDLE_VALUE) return;
-    do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && n < 512) names[n++] = strdup(fd.cFileName); } while (FindNextFileA(h, &fd));
+    do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && own_kind(fd.cFileName) && n < 512) names[n++] = strdup(fd.cFileName); } while (FindNextFileA(h, &fd));
     FindClose(h);
 #else
     DIR *d = opendir(dir); struct dirent *e;
     if (!d) return;
     while ((e = readdir(d)) && n < 512) {
         const size_t l = strlen(e->d_name);
-        if (!strncmp(e->d_name, LOG_NAME, sizeof LOG_NAME - 1) && l > 4 && !strcmp(e->d_name + l - 4, ".log")) names[n++] = strdup(e->d_name);
+        if (!strncmp(e->d_name, LOG_NAME, sizeof LOG_NAME - 1) && l > 4 && !strcmp(e->d_name + l - 4, ".log") && own_kind(e->d_name)) names[n++] = strdup(e->d_name);
     }
     closedir(d);
 #endif
@@ -405,8 +409,8 @@ int log_start(const char *dir) {
     prune(dir, LOG_KEEP - 1);
     const time_t now = time(NULL);
     for (int i = 1; i < 10; i++) {   /* two starts in the same second: _2, _3... */
-        char suffix[8] = "";
-        if (i > 1) snprintf(suffix, sizeof suffix, "_%d", i);
+        char suffix[40]; snprintf(suffix, sizeof suffix, "%s", g_suffix);
+        if (i > 1) snprintf(suffix, sizeof suffix, "_%d%s", i, g_suffix);
         stamp_name(g_path, sizeof g_path, now, dir, suffix);
 #ifdef _WIN32
         g_file = CreateFileA(g_path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, CREATE_NEW,

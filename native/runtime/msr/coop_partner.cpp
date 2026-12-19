@@ -17,6 +17,7 @@
 #include <deque>
 #include "coop_game.h"
 #include "coop_net.h"
+#include "msr/frame_rate.h"
 
 namespace coop {
 namespace {
@@ -182,7 +183,9 @@ bool ReadPlayer(Pose& pose) {
 }
 
 // ---- over the link ----
-constexpr double Late = 0.1;         // the partner is shown so many seconds late
+// The partner is shown so many seconds late: over the internet a tenth; on one computer, where nothing is late on the
+// way, about two of the game's frames
+double Late() { return coop_net_local() ? std::max(.04, 1.6 / std::max(MSR::FrameRate::target.load(std::memory_order_relaxed), 30)) : .1; }
 constexpr float Jump = 400.f;        // a move this far between two states is a door or a teleport: not smoothed
 struct State { double at; u32 number, area; bool in_play; Pose pose; };
 std::deque<State> states;            // the partner's, oldest first, by its clock
@@ -290,7 +293,7 @@ Pose Between(const Pose& a, const Pose& b, float t) {
 bool PartnerNow(u32 area, Pose& pose) {
     if (!coop_net_linked()) states.clear();
     if (states.empty()) return false;
-    const double at = Now() - clock_offset - Late;
+    const double at = Now() - clock_offset - Late();
     while (states.size() > 1 && states[1].at <= at) states.pop_front();
     const State& a = states.front();
     if (!a.in_play || a.area != area) return false;
@@ -303,6 +306,7 @@ bool PartnerNow(u32 area, Pose& pose) {
 int echo = 0;
 bool here = false;
 std::array<float, 3> here_at{};
+bool here_ball = false;
 std::deque<Pose> echoes;
 
 }   // namespace
@@ -310,9 +314,10 @@ std::deque<Pose> echoes;
 void PartnerStart(int frames) { echo = frames; }
 u32 PartnerActor(bool ball) { const Puppet& p = puppets[ball ? 1 : 0]; return here && p.shown == 1 ? p.actor : 0; }
 bool IsPartner(u32 actor) { return actor && (actor == puppets[0].actor || actor == puppets[1].actor); }
-double PartnerClock() { return Now() - clock_offset - Late; }
+double PartnerClock() { return Now() - clock_offset - Late(); }
 bool PartnerHere() { return here; }
 bool PartnerAt(std::array<float, 3>& place) { place = here_at; return here; }
+bool PartnerStands() { return here && !here_ball; }
 void CoopStamp(CoopHeader& header, u8 kind, std::size_t size) {
     std::memcpy(header.magic, CoopMagic, 4);
     header.version = CoopVersion;
@@ -330,7 +335,7 @@ void PartnerTick(CPU* c, bool linked, u32 layer, const std::string& area) {
         Send(NameHash(area), playing ? &mine : nullptr);
         if (!layer || !playing) { here = false; return; }
         here = PartnerNow(NameHash(area), theirs);
-        if (here) here_at = theirs.position;
+        if (here) { here_at = theirs.position; here_ball = theirs.ball; }
         ShowPartner(c, layer, here ? &theirs : nullptr);
         static const bool trace = std::getenv("PWR_COOP_TRACE") != nullptr;   // (tests: how smoothly the partner moves)
         if (trace && here)

@@ -72,6 +72,7 @@ struct CoopLink {
     bool listed = false;   // hosting: in the list of open games, under `name`; anyone with msr2ds can join
     std::string name;
     std::string token;     // joining from the game: what the launcher left with (coop_net_coming_back)
+    bool local = false;    // the partner's game is on this computer (local_coop.h): none of the above
 };
 // A game in the list of open games
 struct CoopRoom {
@@ -87,6 +88,7 @@ std::string coop_net_clean_code(const std::string& typed);   // the code in it, 
 bool coop_net_open(const CoopLink& link);
 void coop_net_close();                     // tells the partner, after what is on its way to them
 bool coop_net_linked();                    // a partner is there (heard in the last seconds)
+bool coop_net_local();                     // the link is to a game on this computer
 unsigned coop_net_partner();               // counts the partners so far: a new number is another one, or its game started anew
 std::string coop_net_code();               // hosting: the room's code, once the service gave it (else empty)
 std::string coop_net_status();             // in words, for the menu
