@@ -47,6 +47,8 @@
 extern char** environ;
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #endif
 #endif
 #include "../local_coop.h"
@@ -348,6 +350,7 @@ bool Spawn(const std::vector<std::string>& args) {
     return true;
 }
 std::uint64_t Me() { return GetCurrentProcessId(); }
+void OnTime() {}
 bool Watch(std::uint64_t owner) { other = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(owner)); return other != nullptr; }
 #else
 pid_t other = 0;
@@ -393,6 +396,26 @@ bool Spawn(const std::vector<std::string>& args) {
     return true;
 }
 std::uint64_t Me() { return static_cast<std::uint64_t>(getpid()); }
+#ifdef __APPLE__
+// macOS slows down the timers of a program that is not in front (App Nap, timer coalescing), and player 2's game never is:
+// one in seven of its pictures came late. Both games say that what they do is wanted on time
+void OnTime() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    const auto send = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend);
+    const auto text = reinterpret_cast<id (*)(id, SEL, const char*)>(objc_msgSend);
+    const auto begin = reinterpret_cast<id (*)(id, SEL, std::uint64_t, id)>(objc_msgSend);
+    const id process = send(reinterpret_cast<id>(objc_getClass("NSProcessInfo")), sel_registerName("processInfo"));
+    const id why = text(reinterpret_cast<id>(objc_getClass("NSString")), sel_registerName("stringWithUTF8String:"), "local co-op");
+    const std::uint64_t user_initiated = 0x00FFFFFFull, latency_critical = 0xFF00000000ull;   // (NSActivityOptions)
+    const id activity = process && why ? begin(process, sel_registerName("beginActivityWithOptions:reason:"), user_initiated | latency_critical, why) : nullptr;
+    if (activity) send(activity, sel_registerName("retain"));   // (it lasts until the program ends)
+    std::fprintf(stderr, "local: macOS keeps this game's timers exact: %s\n", activity ? "yes" : "no");
+}
+#else
+void OnTime() {}
+#endif
 bool Watch(std::uint64_t owner) { other = static_cast<pid_t>(owner); child = false; return true; }
 #endif
 
@@ -557,6 +580,7 @@ void Begin() {
     pad2 = 0;
     other_lives = true;
     role = LOCAL_PLAYER1;
+    OnTime();
     TellDevice();
     std::fprintf(stderr, "local: player 2's game is starting\n");
     msr_state_note("Player 2 is on the way");
@@ -633,6 +657,7 @@ int local_attach(void) {
     }
     other_lives = true;
     C->attached = 1;
+    OnTime();
     std::fprintf(stderr, "local: this is player 2's game\n");
     return 0;
 }
