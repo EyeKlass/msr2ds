@@ -20,7 +20,10 @@
 // and the offset of its glyph records (+0x20): 14 bytes each, x, y, w, h (u16), left bearing and height of the top above
 // the baseline (s16), advance (u16), in the atlas' pixels. system/fonts/symbols/glyphtable.buct (MUCT, in the
 // discardables package) maps characters to glyph numbers: count at +8, offset at +0xC, (code, glyph) u32 pairs.
-// After the header (0x28) an MFNT names its atlas and its glyph table.
+// After the header (0x28) an MFNT names its atlas and, at +0x24, its glyph table. All three are read from the font, as
+// the game does: a translation made from the Japanese game has the Latin fonts on a 1024x512 atlas of its own, and cut
+// out of it as if it were the original's 512x256 the file select's labels and the HUD's numbers were pieces of other
+// characters or nothing (#126, #129; the game draws with the font's own +0x0C and +0x10, tested with both changed).
 //
 // The Japanese game's guimanager.lua gives digital_small, _medium and _hefty system/fonts/testfont10jap, 14jap and
 // 18jap.bfont (packs/system/fonts_jp_discardables.pkg; sizes 14, 17 and 20), on their own atlas
@@ -36,6 +39,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -114,6 +118,8 @@ struct Glyph { u16 x, y, w, h; std::int16_t left, top; u16 advance; };
 struct Font {
     std::vector<Glyph> glyphs;
     float size = 0;
+    float sheet_w = 1, sheet_h = 1;   // its glyphs' coordinates are in an atlas of this size
+    int atlas = 0, table = 0;         // the ones it names
 };
 
 struct Atlas {
@@ -254,11 +260,31 @@ bool Decode(const std::vector<u8>& file, Atlas& a) {
     return true;
 }
 
-bool ReadFont(const std::vector<u8>& file, Font& f) {
+// A name inside a file (up to its 0), empty when it does not end there
+std::string Name(const std::vector<u8>& file, u32 at) {
+    const auto end = at < file.size() ? std::find(file.begin() + at, file.end(), u8{0}) : file.end();
+    return end == file.end() ? std::string() : std::string(file.begin() + at, end);
+}
+
+bool ReadFont(const std::vector<u8>& file, const FontDef& def, Font& f) {
     if (file.size() < 0x28 || std::memcmp(file.data(), "MFNT", 4) != 0) return false;
     const u32 count = Le32(&file[0x1C]), offset = Le32(&file[0x20]);
     if (count == 0 || count > 4096 || offset > file.size() || (file.size() - offset) / 14 < count) return false;
     f.size = static_cast<float>(Le32(&file[0x18]));
+    const u32 w = Le32(&file[0x0C]), h = Le32(&file[0x10]);
+    const bool sized = w >= 8 && w <= 4096 && h >= 8 && h <= 4096;
+    f.sheet_w = sized ? static_cast<float>(w) : Atlases[def.atlas].coord_w;
+    f.sheet_h = sized ? static_cast<float>(h) : Atlases[def.atlas].coord_h;
+    f.atlas = def.atlas;
+    f.table = def.table;
+    const std::string atlas = Name(file, 0x28), table = Name(file, Le32(&file[0x24]));
+    for (int i = 0; i < MSR_ATLAS_COUNT; ++i)
+        if (atlas == Atlases[i].path && !atlases[i].decoded.empty()) f.atlas = i;
+    for (int t = 0; t < 2; ++t)
+        if (table == GlyphTables[t].path && !glyph_tables[t].empty()) f.table = t;
+    if (f.atlas != def.atlas || f.table != def.table || f.sheet_w != Atlases[def.atlas].coord_w || f.sheet_h != Atlases[def.atlas].coord_h ||
+        atlas != Atlases[f.atlas].path || table != GlyphTables[f.table].path)
+        std::fprintf(stderr, "msr: GUI: %s changed: %u glyphs on %s at %ux%u, characters by %s\n", def.path, count, atlas.c_str(), w, h, table.c_str());
     f.glyphs.resize(count);
     for (u32 i = 0; i < count; ++i) {
         const u8* g = &file[offset + 14 * i];
@@ -308,7 +334,7 @@ void Load() {
     }
     for (int i = 0; i < MSR_FONT_COUNT; ++i) {
         if (Fonts[i].japanese && !japanese) continue;
-        if (!ReadFont(get(Fonts[i].path, Fonts[i].package), fonts[i]) || glyph_tables[Fonts[i].table].empty()) {
+        if (!ReadFont(get(Fonts[i].path, Fonts[i].package), Fonts[i], fonts[i]) || glyph_tables[fonts[i].table].empty()) {
             fonts[i] = Font{};
             std::fprintf(stderr, "msr: GUI: %s could not be read\n", Fonts[i].path);
         } else if (Fonts[i].japanese) {
@@ -445,7 +471,7 @@ extern "C" int msr_gui_sprite(int sprite, int* atlas, float uv[4]) {
 }
 
 extern "C" int msr_gui_font(int font, float* size, float* ascent) {
-    if (font < 0 || font >= MSR_FONT_COUNT || !Ready() || fonts[font].glyphs.empty() || atlases[Fonts[font].atlas].rgba.empty()) return 0;
+    if (font < 0 || font >= MSR_FONT_COUNT || !Ready() || fonts[font].glyphs.empty() || atlases[fonts[font].atlas].rgba.empty()) return 0;
     *size = fonts[font].size;
     *ascent = std::round(fonts[font].size * .8f);
     return 1;
@@ -488,15 +514,14 @@ extern "C" int msr_gui_embedded(const char* name, size_t length, int* atlas, flo
 
 extern "C" int msr_gui_glyph(int font, unsigned code, MsrGlyph* out) {
     if (font < 0 || font >= MSR_FONT_COUNT || !Ready() || fonts[font].glyphs.empty()) return 0;
-    const auto& table = glyph_tables[Fonts[font].table];
+    const Font& f = fonts[font];
+    const auto& table = glyph_tables[f.table];
     const auto it = std::lower_bound(table.begin(), table.end(), std::make_pair(static_cast<u32>(code), 0u));
     u32 index = it != table.end() && it->first == code ? it->second : 0;   // glyph 0: the font's "unknown"
-    if (index >= fonts[font].glyphs.size()) index = 0;
-    const Glyph& g = fonts[font].glyphs[index];
-    const int atlas = Fonts[font].atlas;
-    const AtlasDef& a = Atlases[atlas];
-    Inset(atlas, g.x / a.coord_w, g.y / a.coord_h, (g.x + g.w) / a.coord_w, (g.y + g.h) / a.coord_h, out->uv);
-    out->atlas = atlas;
+    if (index >= f.glyphs.size()) index = 0;
+    const Glyph& g = f.glyphs[index];
+    Inset(f.atlas, g.x / f.sheet_w, g.y / f.sheet_h, (g.x + g.w) / f.sheet_w, (g.y + g.h) / f.sheet_h, out->uv);
+    out->atlas = f.atlas;
     out->w = g.w;
     out->h = g.h;
     out->left = g.left;

@@ -28,6 +28,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <unistd.h>
+#endif
 
 #define R(i) pica_regs[i]
 
@@ -64,6 +67,15 @@ static int shaderc_load(void) {
     const char *names[] = { "libshaderc.so.1", "libshaderc_shared.so.1", "libshaderc_shared.so", "libshaderc.so", "shaderc_shared.dll", "libshaderc_shared.dll" };
 #endif
     void *h = NULL;
+#if defined(__linux__) && !defined(__ANDROID__)
+    {   /* the AppImage's own, beside the program (usr/lib): few systems have one installed (#131) */
+        char own[4096]; const ssize_t n = readlink("/proc/self/exe", own, sizeof own - 64);
+        if (n > 0) {
+            own[n] = 0; char *slash = strrchr(own, '/');
+            if (slash) { strcpy(slash, "/../lib/libshaderc_shared.so.1"); h = dlopen(own, RTLD_NOW | RTLD_LOCAL); }
+        }
+    }
+#endif
     for (size_t i = 0; i < sizeof names / sizeof *names && !h; i++) h = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
     if (!h) { fprintf(stderr, "vsgen: libshaderc not found; vertex shaders use the GPU interpreter\n"); return 0; }
     #define SYM(v, n) if (!(*(void **)&v = dlsym(h, n))) { fprintf(stderr, "vsgen: libshaderc lacks %s\n", n); return 0; }

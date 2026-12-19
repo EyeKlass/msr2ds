@@ -197,6 +197,7 @@ static GLuint program(const char *name, const char *header, const char *vs, cons
     return p;
 }
 
+static SDL_Window *own_win[2];   /* (bind_own, below) */
 int vgl_init(SDL_Window *window, char *err, size_t err_size) {
     win = window;
     /* the newest core profile the driver has (some give exactly the version asked for: FSR needs 4.0), down to 3.3 */
@@ -214,6 +215,9 @@ int vgl_init(SDL_Window *window, char *err, size_t err_size) {
     compile_ctx = pica_ctx ? SDL_GL_CreateContext(win) : NULL;   /* its vertex shaders' compiles, on a thread of their own */
     SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
     SDL_GL_MakeCurrent(win, ctx);
+#if defined(__linux__) && !defined(__ANDROID__)
+    for (int i = 0; i < 2 && pica_ctx; i++) own_win[i] = SDL_CreateWindow("msr-native (OpenGL)", 16, 16, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);   /* (bind_own) */
+#endif
     const char *missing = NULL;
     if (!msr_gl_load(&missing)) { snprintf(err, err_size, "OpenGL lacks %s", missing); return -1; }
     fprintf(stderr, "video: OpenGL %s (%s, %s), GLSL %s\n", (const char *)glGetString(GL_VERSION), (const char *)glGetString(GL_RENDERER),
@@ -247,10 +251,29 @@ int vgl_init(SDL_Window *window, char *err, size_t err_size) {
     return 0;
 }
 
+/* A context of the renderer's made current on its own thread. It draws into textures only, never on the window, but a
+   context is made current with a window's surface, and with EGL (Linux: every Wayland desktop, the default since 2.5.8) a
+   surface belongs to one thread at a time: the window's is the presenter's, and the renderer got none. It fell back to
+   the software renderer, about 1 frame a second (#131, #125). There it is made current without a surface, or with that of
+   a hidden window of its own (made in vgl_init, on the window's thread) where the driver wants one. */
+static int bind_own(SDL_GLContext c, int which) {
+    static const char *const names[2] = { "the 3D renderer", "its shader compiles" };
+    if (!c) return -1;
+    const char *how = NULL; char why[160] = "";
+    if (SDL_GL_MakeCurrent(win, c)) how = "the window's surface";
+    else {
+        snprintf(why, sizeof why, "%s", SDL_GetError());
+        if (SDL_GL_MakeCurrent(NULL, c)) how = "no surface";
+        else if (own_win[which] && SDL_GL_MakeCurrent(own_win[which], c)) how = "a hidden window's surface";
+    }
+    if (!how) { fprintf(stderr, "video: OpenGL: no context for %s: %s; without a surface: %s\n", names[which], why, SDL_GetError()); return -1; }
+    if (why[0]) fprintf(stderr, "video: OpenGL: %s: its context has %s (the window's: %s)\n", names[which], how, why);
+    return 0;
+}
 /* pica_gl.c, on the GX worker: the renderer's context current there. 0 ok. */
-int vgl_renderer_bind(void) { if (!pica_ctx || !SDL_GL_MakeCurrent(win, pica_ctx)) return -1; pica_bound = 1; return 0; }
+int vgl_renderer_bind(void) { if (bind_own(pica_ctx, 0)) return -1; pica_bound = 1; return 0; }
 /* pica_gl.c's compile thread: the compiles' context current there. 0 ok. */
-int vgl_compiler_bind(void) { if (!compile_ctx || !SDL_GL_MakeCurrent(win, compile_ctx)) return -1; compile_bound = 1; return 0; }
+int vgl_compiler_bind(void) { if (bind_own(compile_ctx, 1)) return -1; compile_bound = 1; return 0; }
 
 void vgl_swap_interval(int interval) {
     if (ctx && !SDL_GL_SetSwapInterval(interval) && interval) fprintf(stderr, "video: OpenGL swap interval %d: %s\n", interval, SDL_GetError());
