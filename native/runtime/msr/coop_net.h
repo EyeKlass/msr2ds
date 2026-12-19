@@ -7,7 +7,7 @@
 #include <vector>
 
 constexpr char CoopMagic[5] = "MSCO";
-constexpr std::uint8_t CoopVersion = 5;   // both players need the same: raised with any change to what they send each other
+constexpr std::uint8_t CoopVersion = 6;   // both players need the same: raised with any change to what they send each other
 
 #pragma pack(push, 1)
 struct CoopHeader {
@@ -18,7 +18,7 @@ struct CoopHeader {
     std::uint32_t number;   // counts up with each datagram sent
     std::uint32_t time_ms;  // the sender's clock
 };
-enum CoopKind : std::uint8_t { CoopState = 1 };
+enum CoopKind : std::uint8_t { CoopState = 1, CoopFoesKind = 2 };
 
 constexpr int CoopMaxBones = 40;
 enum CoopFlags : std::uint8_t {
@@ -35,12 +35,28 @@ struct CoopPlayer {
     float position[3];
     float yaw;
 };
+// The enemies this game drives (coop_foes.cpp), 30 times a second: `count` of the second, each followed by its bones: the
+// turn as a quaternion in 1/32767ths, the offset in 1/32nds, 7 numbers of 16 bits
+constexpr int CoopFoeBones = 64;
+struct CoopFoes {
+    CoopHeader header;
+    std::uint32_t area;   // its name's hash
+    std::uint8_t count;
+};
+struct CoopFoe {
+    std::uint32_t name;   // its spawn point's hash
+    std::uint16_t turn;   // counts the times it changed hands
+    std::uint8_t flags;
+    std::uint8_t bones;
+    float position[3];
+    float angles[3];
+};
 #pragma pack(pop)
 
 // Players on Windows, Linux, macOS and Android play together: what goes between them is these structures and numbers
 // copied as they are in memory (the messages' too: 32-bit words, floats as their bits), so every build must lay them out
 // alike. A compiler that would not stops here, not in a game that misreads its partner.
-static_assert(sizeof(CoopHeader) == 16 && sizeof(CoopPlayer) == 38, "the co-op datagrams' layout");
+static_assert(sizeof(CoopHeader) == 16 && sizeof(CoopPlayer) == 38 && sizeof(CoopFoes) == 21 && sizeof(CoopFoe) == 32, "the co-op datagrams' layout");
 static_assert(std::endian::native == std::endian::little, "co-op sends numbers as they are in memory: little-endian");
 static_assert(std::numeric_limits<float>::is_iec559 && sizeof(float) == 4, "co-op sends floats as their bits");
 

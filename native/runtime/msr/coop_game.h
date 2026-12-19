@@ -1,11 +1,14 @@
 // What the co-op's parts share: the game's memory and functions, called on its own thread (coop_game.cpp).
 #pragma once
+#include <array>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 #include "common/common_types.h"
 #include "cpu.h"
 #include "release.h"
+#include "coop_net.h"
 extern "C" {
 #include "kernel.h"
 }
@@ -32,7 +35,7 @@ constexpr GameAddr SpawnerAt{0x76F260}, SpawnActor{0x1C8540};   // (spawner, nam
 constexpr GameAddr SpawnFlags{0x706AF4};     // the flags a spawn point gives
 constexpr GameAddr LayerAdd{0x1D7F6C};       // (layer, actor)
 constexpr GameAddr SetPosition{0x1D73E0}, SetAngles{0x1D7200};   // (actor, &vector, 0), (actor, &vector)
-constexpr GameAddr ModelVtable{0x6DC880};    // a Samus model component's
+constexpr GameAddr ModelVtable{0x6DC880}, EnemyModelVtable{0x6D7314};   // a Samus model component's; an enemy's
 constexpr u32 ActorParts = 0x44, ActorPartCount = 0x48;   // its components
 constexpr u32 EntityLayer = 0x60, EntityMatrix = 0x64, EntityModel = 0x160;   // the matrix: 3 rows of 4
 constexpr u32 ModelInstance = 0x30, InstanceSkeleton = 0xF0, SkeletonBones = 0xB4, BoneStride = 0x40;
@@ -80,19 +83,38 @@ u32 PartnerActor(bool ball);      // her actor in this level, 0 while not shown
 bool IsPartner(u32 actor);
 double PartnerClock();            // the moment, by the partner's clock, her pose shows now (seconds)
 bool PartnerHere();               // she is in this area
+bool PartnerAt(std::array<float, 3>& place);   // where she shows, false when she does not
+void CoopStamp(CoopHeader& header, u8 kind, std::size_t size);   // a datagram's head: its number and time
+u32 ModelBones(u32 actor, u32 most, u32* count, u32* skeleton = nullptr);   // an actor's bone matrices, 0 without a model
+void PoseTaken(CPU* c, u32 skeleton);   // they were written: the model as they have it, its animation held
 // coop_progress.cpp: the items, Metroids and events both share
 void ProgressStart(bool host);
 bool ProgressTick(CPU* c, const std::string& area, bool playing);   // false when no messages may be taken now
 void ProgressMessage(CPU* c, const std::string& message, const std::string& area);
 void ProgressReset();        // a save state was loaded
 // The messages' first byte (coop_net_say)
-enum Message : u8 { HelloMessage = 1, WorldMessage = 2, NewsMessage = 3, ShotMessage = 4, HitMessage = 5 };
+enum Message : u8 { HelloMessage = 1, WorldMessage = 2, NewsMessage = 3, ShotMessage = 4, HitMessage = 5, GoneMessage = 6 };
 // coop_fight.cpp: the partner's shots, the enemies' life
 void FightStart();
 void FightReset();
 void FightTick(CPU* c, const std::string& area, bool together);
 void FightMessage(CPU* c, const std::string& message, const std::string& area);
 bool FightKillBoss(CPU* c);
+struct Enemy { u32 point = 0, actor = 0; float life = 0; bool known = false; };   // point: its spawn point
+std::map<std::string, Enemy>& Enemies();   // this area's, by their spawn points' names: the same in both games
+u32 LifeOf(Enemy& enemy);            // its life component (and its actor, in `enemy`); 0 when it is not there
+bool OrdinaryLife(u32 life);         // not a boss's
+constexpr u32 LifeLeft = 0x38;       // in it: what is left
+// coop_foes.cpp: the same enemies in the same places in both games
+void FoesStart(bool hosting);
+void FoesReset();
+void FoesTick(CPU* c, u32 layer, const std::string& area, bool with_partner);
+void FoesReceive(const u8* data, int size);
+void FoesGone(CPU* c, const std::string& message, const std::string& area);
+void FoeDied(CPU* c, const std::string& name, bool ordinary);   // not a boss
+bool FoeMayCome(const std::string& name);
+std::string FoeText();               // (tests)
+std::string ActorText();             // (tests)
 std::string StoreText(int which);   // (tests) every value of one of the game's stores
 std::string EnemyText();            // (tests) the enemies of this area that both fight, and their life
 

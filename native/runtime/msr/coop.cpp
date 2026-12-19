@@ -16,6 +16,7 @@
 //   call <address> <args>    a function of the game: numbers (hex), f1.5 (a float, in s0..), "text" (a C string),
 //                            $text (an interned string's pointer), &text (the address of one), *address (a word there)
 //   peek <address> [words], poke <address> <word>
+//   enemies, foes, actors    the area's enemies with their life; who drives which (coop_foes.cpp); everything in the level
 //   store [which]            the game's store of lasting progress (coop_progress.cpp), or the checkpoint's 1, the save's 2
 #include <algorithm>
 #include <cstdio>
@@ -50,6 +51,8 @@ std::string RunLine(CPU* c, const std::string& line) {
         return StoreText(which);
     }
     if (verb == "enemies") return EnemyText();
+    if (verb == "foes") return FoeText();
+    if (verb == "actors") return ActorText();
     if (verb == "poke") {
         std::string at_text, word;
         in >> at_text >> word;
@@ -138,6 +141,7 @@ void Open(const CoopLink& link) {
     linking = coop_net_open(link);
     ProgressStart(link.host);
     FightReset();
+    FoesStart(link.host);
 }
 
 void Answer() {
@@ -173,10 +177,13 @@ void Tick(CPU* c) {
         while (ready && !k_abandoned() && coop_net_hear(message)) {
             if (message.empty()) continue;
             if (static_cast<u8>(message[0]) <= NewsMessage) ProgressMessage(c, message, area);
+            else if (static_cast<u8>(message[0]) == GoneMessage) FoesGone(c, message, area);
             else FightMessage(c, message, area);
         }
         if (k_abandoned()) return;
         FightTick(c, area, ready && PartnerHere());
+        if (k_abandoned()) return;
+        FoesTick(c, layer, area, ready && PartnerHere());
         if (k_abandoned()) return;
     }
     PartnerTick(c, linking, layer, area);
@@ -277,6 +284,6 @@ void coop_game_stop() {
     asked = Ask::Stop;
 }
 bool coop_game_available() { return available; }
-extern "C" void msr_coop_reset(void) { ProgressReset(); FightReset(); }   // a save state was loaded (state.c)
+extern "C" void msr_coop_reset(void) { ProgressReset(); FightReset(); FoesReset(); }   // a save state was loaded (state.c)
 extern "C" int msr_coop_linked(void) { return linking && coop_net_linked(); }
 extern "C" void msr_coop_stop(void) { coop_net_close(); }   // the game ends

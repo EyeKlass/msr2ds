@@ -31,10 +31,12 @@ struct Pose {
     std::array<std::array<float, 12>, MaxBones> bone{};
 };
 
+}   // namespace
+
 // The bone matrices of an actor's model; 0 without one
-u32 Bones(u32 actor, u32* count, u32* owner = nullptr) {
+u32 ModelBones(u32 actor, u32 most, u32* count, u32* owner) {
     const u32 model = Valid(actor + EntityModel) ? rd32(actor + EntityModel) : 0;
-    if (!Valid(model) || rd32(model) != ModelVtable) return 0;
+    if (!Valid(model) || (rd32(model) != ModelVtable && rd32(model) != EnemyModelVtable)) return 0;
     const u32 instance = rd32(model + ModelInstance);
     const u32 skeleton = Valid(instance + InstanceSkeleton) ? rd32(instance + InstanceSkeleton) : 0;
     const u32 data = Valid(skeleton + SkeletonBones) ? rd32(skeleton + SkeletonData) : 0;
@@ -42,8 +44,22 @@ u32 Bones(u32 actor, u32* count, u32* owner = nullptr) {
     const u32 matrices = Valid(skeleton + SkeletonBones) ? rd32(skeleton + SkeletonBones) : 0;
     *count = Valid(table) ? rd32(table) : 0;
     if (owner) *owner = skeleton;
-    return *count && *count <= MaxBones && Valid(matrices) && Valid(matrices + *count * BoneStride - 4) ? matrices : 0;
+    return *count && *count <= most && Valid(matrices) && Valid(matrices + *count * BoneStride - 4) ? matrices : 0;
 }
+
+void PoseTaken(CPU* c, u32 skeleton) {
+    wr8(skeleton + SkeletonHeld, 1);
+    if (const u32 animator = rd32(skeleton + SkeletonAnimator); Valid(animator + AnimatorReset)) {
+        wr8(animator + AnimatorDirty, 0);
+        wr8(animator + AnimatorReset, 0);
+    }
+    wr8(rd32(rd32(skeleton + SkeletonData) + DataBones) + TableMade, 0);
+    CallGame(c, SkeletonUpdate, {{skeleton, 1}, {0.f}});
+}
+
+namespace {
+
+u32 Bones(u32 actor, u32* count, u32* owner = nullptr) { return ModelBones(actor, MaxBones, count, owner); }
 
 bool ReadPose(u32 actor, Pose& pose) {
     const u32 bones = Bones(actor, &pose.bones);
@@ -128,13 +144,7 @@ void SetPose(CPU* c, u32 actor, const Pose& pose) {
     if (!bones || count != pose.bones) return;
     for (u32 i = 0; i < count; ++i)
         for (u32 k = 0; k < 12; ++k) Wf(bones + i * BoneStride + k * 4, pose.bone[i][k]);
-    wr8(skeleton + SkeletonHeld, 1);
-    if (const u32 animator = rd32(skeleton + SkeletonAnimator); Valid(animator + AnimatorReset)) {
-        wr8(animator + AnimatorDirty, 0);
-        wr8(animator + AnimatorReset, 0);
-    }
-    wr8(rd32(rd32(skeleton + SkeletonData) + DataBones) + TableMade, 0);
-    CallGame(c, SkeletonUpdate, {{skeleton, 1}, {0.f}});
+    PoseTaken(c, skeleton);
 }
 
 // Both players have the same items, so both wear the same suit. One the partner found is put on here: the game does that
@@ -194,11 +204,6 @@ void Send(u32 area, const Pose* pose) {
     next = std::max(next + SendEvery, now - SendEvery);
     std::array<u8, CoopMaxDatagram> data{};
     CoopPlayer player{};
-    std::memcpy(player.header.magic, CoopMagic, 4);
-    player.header.version = CoopVersion;
-    player.header.kind = CoopState;
-    player.header.number = ++sent;
-    player.header.time_ms = static_cast<u32>(static_cast<unsigned long long>(Now() * 1000.0));
     int size = sizeof player;
     if (pose) {
         player.area = area;
@@ -212,7 +217,7 @@ void Send(u32 area, const Pose* pose) {
                 std::memcpy(data.data() + size, &v, 2);
             }
     }
-    player.header.size = static_cast<u16>(size);
+    CoopStamp(player.header, CoopState, static_cast<std::size_t>(size));
     std::memcpy(data.data(), &player, sizeof player);
     coop_net_send(data.data(), size);
 }
@@ -251,6 +256,7 @@ bool Parse(const u8* data, int size, State& state) {
 void Receive() {
     std::array<u8, 2048> data;
     while (const int size = coop_net_receive(data.data(), static_cast<int>(data.size()))) {
+        if (size > 5 && data[5] == CoopFoesKind) { FoesReceive(data.data(), size); continue; }
         State state{};
         if (!Parse(data.data(), size, state)) continue;
         if (!states.empty() && static_cast<s32>(state.number - states.back().number) <= 0) {
@@ -296,6 +302,7 @@ bool PartnerNow(u32 area, Pose& pose) {
 
 int echo = 0;
 bool here = false;
+std::array<float, 3> here_at{};
 std::deque<Pose> echoes;
 
 }   // namespace
@@ -305,6 +312,15 @@ u32 PartnerActor(bool ball) { const Puppet& p = puppets[ball ? 1 : 0]; return he
 bool IsPartner(u32 actor) { return actor && (actor == puppets[0].actor || actor == puppets[1].actor); }
 double PartnerClock() { return Now() - clock_offset - Late; }
 bool PartnerHere() { return here; }
+bool PartnerAt(std::array<float, 3>& place) { place = here_at; return here; }
+void CoopStamp(CoopHeader& header, u8 kind, std::size_t size) {
+    std::memcpy(header.magic, CoopMagic, 4);
+    header.version = CoopVersion;
+    header.kind = kind;
+    header.size = static_cast<u16>(size);
+    header.number = ++sent;
+    header.time_ms = static_cast<u32>(static_cast<unsigned long long>(Now() * 1000.0));
+}
 
 void PartnerTick(CPU* c, bool linked, u32 layer, const std::string& area) {
     Pose mine, theirs;
@@ -314,6 +330,7 @@ void PartnerTick(CPU* c, bool linked, u32 layer, const std::string& area) {
         Send(NameHash(area), playing ? &mine : nullptr);
         if (!layer || !playing) { here = false; return; }
         here = PartnerNow(NameHash(area), theirs);
+        if (here) here_at = theirs.position;
         ShowPartner(c, layer, here ? &theirs : nullptr);
         static const bool trace = std::getenv("PWR_COOP_TRACE") != nullptr;   // (tests: how smoothly the partner moves)
         if (trace && here)
