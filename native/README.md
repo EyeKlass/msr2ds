@@ -476,7 +476,21 @@ tests). Tested on Windows with an RTX 5090 at 1x-10x internal resolution (4K = 9
     started to join link later; `PWR_COOP_ECHO=<frames>` shows Samus's own past beside her; `PWR_COOP_CONSOLE=<file>` runs Lua and
     the game's functions from a file; `PWR_COOP_TRACE=1` logs moves, shots and hits, `PWR_COOP_TIMES=1` the cost (0.2 ms a
     frame on a Ryzen 9 9950X3D).
-  - Not shared: the map, and reserve tanks' contents. Not with a game mod that
+  - Local co-op (2026-12-19, `local_coop.cpp`, `../local_coop.h`): two players on one computer. Player 1's game starts
+    player 2's, a second copy of the program (`--player2=<name>`) without a window, and they share a block of memory: the
+    co-op link's two channels (`CoopLink::local`, in place of the room service), player 2's input (player 1's game reads all
+    controllers; in player 2's they come out of a virtual one of SDL's), the size of their view and the beat of player 1's
+    frames, 5 ms ahead of which player 2's are made. The finished pictures are in a second block, three places taking turns;
+    the GPU writes and reads it directly (`split_view.c`, VK_EXT_external_memory_host; `PWR_SPLIT_COPY=1`: the processor
+    copies, as where that is missing), and `video.c` puts the picture beside player 1's. With HDR the interface goes apart.
+  - Player 2's game goes from its title straight into a level (`Init.InitGameBlackboard`, `Game.LoadScenario`) once player 1
+    is in play, takes their world as one who joins does, with the maps as well (`MapsMessage`: the store's `CellsState` and
+    `MarkersState` blocks, read by the minimap with 0x5106AC), and stands beside them; the window splits then. Its music is
+    off (`Game.EnableMusic`), its volume halves while the two are close. Saves: `user/coop-player2` (a copy of player 1's,
+    for the game's options); settings: `settings-player2.ini` (player 1's but for controls and suit colors); log: `-player2`.
+    Tests: `PWR_TEST_LOCAL=<s>` starts it at that run time, `PWR_TEST_PAD2` is a second test controller, `PWR_COOP_CONSOLE2`
+    player 2's console, `PWR_DSP_WAV2` their sound; the console's `local start|stop|swap|bring|side|top|keyboard`.
+  - Not shared: online, the map; reserve tanks' contents. Not with a game mod that
     changes the game's code (Randovania's).
 - The Mods and Textures tabs follow their folders (2026-11-04, `overlay_host.cpp` ModsScanner): while one of them
   shows, in the launcher or the game, a thread of its own scans the folders again about once a second, so a pack or

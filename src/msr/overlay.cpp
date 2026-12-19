@@ -3064,11 +3064,13 @@ void Overlay::DrawLocalCoop(const LauncherSnapshot& l, float label_width, const 
         Label("Player 2", label_width);
         ImGui::TextUnformatted(l.local_player2.empty() ? "Press a button on their controller" : l.local_player2.c_str());
         if (ImGui::Button("Swap the controls", wide)) Act(Kind::CoopLocalSwap);
+        if (!l.local_here) default_focus();
         ImGui::BeginDisabled(!l.local_here);
         if (ImGui::Button("Bring player 2 to you", wide)) {
             Act(Kind::CoopLocalBring);
             SetVisible(false);
         }
+        if (l.local_here) default_focus();
         ImGui::EndDisabled();
     } else {
         ImGui::BeginDisabled((l.active && !l.can_play) || l.coop_on || !l.coop_available);
@@ -3103,7 +3105,6 @@ void Overlay::DrawLocalCoop(const LauncherSnapshot& l, float label_width, const 
     }
     if (!l.local_on) Note("You keep what you start the game with. The first button on another controller makes it player 2's.");
     if (l.local_on && ImGui::Button("End the local co-op", wide)) Act(Kind::CoopLocalStop);
-    if (l.local_on) default_focus();
 }
 
 void Overlay::DrawCoop(const LauncherSnapshot& l, float label_width, const std::function<void()>& default_focus) {

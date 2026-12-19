@@ -40,6 +40,8 @@ namespace {
 // ---- the test console ----
 const char* console = nullptr;
 
+float local_share = 0;   // local co-op, player 2's game: how much of the volume is theirs (LocalSound)
+
 std::string RunLine(CPU* c, const std::string& line) {
     std::istringstream in(line);
     std::string verb;
@@ -68,7 +70,7 @@ std::string RunLine(CPU* c, const std::string& line) {
         if (what == "side") local_set_screen(1);
         if (what == "top") local_set_screen(2);
         if (what == "keyboard") local_set_keyboard(1);
-        return what;
+        return what + " volume " + std::to_string(local_share);
     }
     if (verb == "poke") {
         std::string at_text, word;
@@ -253,7 +255,6 @@ void LocalGuest(CPU* c, u32 layer, const std::string& area, bool ready) {
 // 2's game is then at half its volume; nothing of it is heard before they are there
 void LocalSound(CPU* c, const std::string& area) {
     static double next = 0;
-    static float share = 0;
     float want = 0;
     if (here_since) {
         std::array<float, 3> at{};
@@ -264,8 +265,8 @@ void LocalSound(CPU* c, const std::string& area) {
             want = std::clamp(.5f + .5f * (far - 1200) / 1200, .5f, 1.f);
         }
     }
-    share += std::clamp(want - share, -.05f, .05f);
-    dsp_set_share(share);
+    local_share += std::clamp(want - local_share, -.05f, .05f);
+    dsp_set_share(local_share);
     if (Now() < next || area.empty()) return;
     next = Now() + .5;
     Lua(c, std::string("if Game.IsMusicEnabled() then Game.EnableMusic(false) end local on = ") + (PartnerHere() ? "false" : "true") +

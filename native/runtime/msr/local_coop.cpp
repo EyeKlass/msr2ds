@@ -613,6 +613,7 @@ int local_prepare(int argc, char** argv) {
                               "PWR_COOP_HOST", "PWR_COOP_JOIN", "PWR_TEST_PAD", "PWR_TEST_PAD2", "PWR_QUICK_LOAD_AT", "PWR_QUICK_SAVE_AT", "PWR_TEST_LOCAL"})
             SetEnv(v, "");
         SetEnv("PWR_COOP_CONSOLE", Env("PWR_COOP_CONSOLE2"));   // (tests)
+        SetEnv("PWR_DSP_WAV", Env("PWR_DSP_WAV2"));
         // player 1's game has the controllers; this one only its virtual one
         for (const char* hint : {SDL_HINT_JOYSTICK_HIDAPI, SDL_HINT_XINPUT_ENABLED, SDL_HINT_JOYSTICK_WGI, SDL_HINT_JOYSTICK_RAWINPUT,
                                  SDL_HINT_JOYSTICK_DIRECTINPUT, SDL_HINT_JOYSTICK_GAMEINPUT, SDL_HINT_JOYSTICK_MFI, SDL_HINT_JOYSTICK_IOKIT})

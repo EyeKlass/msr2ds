@@ -345,20 +345,24 @@ static void adopt_old(const char *old, const char *dir, const char *suffix) {
     rename(old, to);
 }
 static int name_cmp(const void *a, const void *b) { return strcmp(*(char *const *)b, *(char *const *)a); }   /* newest first */
+static char g_suffix[24];
+void log_name_suffix(const char *suffix) { snprintf(g_suffix, sizeof g_suffix, "%s", suffix); }
+/* player 2's game in local co-op has logs of its own name: each kind keeps its own newest */
+static int own_kind(const char *name) { return (strstr(name, "-player2") != NULL) == (g_suffix[0] != 0); }
 static void prune(const char *dir, int keep) {   /* the newest `keep` stay */
     char *names[512]; int n = 0;
 #ifdef _WIN32
     char pat[1100]; snprintf(pat, sizeof pat, "%s/" LOG_NAME "*.log", dir);
     WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA(pat, &fd);
     if (h == INVALID_HANDLE_VALUE) return;
-    do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && n < 512) names[n++] = strdup(fd.cFileName); } while (FindNextFileA(h, &fd));
+    do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && own_kind(fd.cFileName) && n < 512) names[n++] = strdup(fd.cFileName); } while (FindNextFileA(h, &fd));
     FindClose(h);
 #else
     DIR *d = opendir(dir); struct dirent *e;
     if (!d) return;
     while ((e = readdir(d)) && n < 512) {
         const size_t l = strlen(e->d_name);
-        if (!strncmp(e->d_name, LOG_NAME, sizeof LOG_NAME - 1) && l > 4 && !strcmp(e->d_name + l - 4, ".log")) names[n++] = strdup(e->d_name);
+        if (!strncmp(e->d_name, LOG_NAME, sizeof LOG_NAME - 1) && l > 4 && !strcmp(e->d_name + l - 4, ".log") && own_kind(e->d_name)) names[n++] = strdup(e->d_name);
     }
     closedir(d);
 #endif
@@ -390,8 +394,6 @@ static int fd_useful(int fd) {
 }
 #endif
 
-static char g_suffix[24];
-void log_name_suffix(const char *suffix) { snprintf(g_suffix, sizeof g_suffix, "%s", suffix); }
 int log_start(const char *dir) {
     if (g_on) return 0;
     g_t0 = mono_s();

@@ -2687,6 +2687,10 @@ std::vector<Snapshot::SessionLog> ScanLogs() {
             names.push_back(name);
     }
     std::sort(names.rbegin(), names.rend());   // (named by the date and time each started)
+    // local co-op: player 2's game starts after player 1's, and its log goes below that one's (the newest is chosen first)
+    const auto second = [](const std::string& name) { return name.size() > 12 && name.compare(name.size() - 12, 12, "-player2.log") == 0; };
+    for (std::size_t i = names.size(); i-- > 0;)
+        if (second(names[i])) for (std::size_t k = i; k + 1 < names.size(); ++k) { std::swap(names[k], names[k + 1]); if (!second(names[k])) break; }
     const auto day = [](std::time_t t) {
         char b[16];
         std::strftime(b, sizeof b, "%Y-%m-%d", std::localtime(&t));
@@ -2709,6 +2713,7 @@ std::vector<Snapshot::SessionLog> ScanLogs() {
         } else {
             l.when = name;
         }
+        if (second(name)) l.when += " (player 2's game)";
         const LogSummary s = Summarize(LogLines(ReadText(LogsFolder() / FromUtf8(name))));
         if (l.current) {   // playing now: how long so far, from when it started (its name), and where
             if (!time.empty()) l.when = "This session, started " + time;
