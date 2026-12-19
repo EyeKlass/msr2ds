@@ -1727,6 +1727,7 @@ static void pica_gl_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
         if (ensure_pass()) return;
         GLuint tex[3]; int flush = 0;
         const uint32_t tex_en = R(0x080);
+        draw_who = msr_suit_who();   /* (the textures go by it) */
         for (int u = 0; u < 3 && !flush; u++) PROF(2, tex[u] = (tex_en >> u) & 1 ? tex_get(u, &flush) : white);
         if (flush) {   /* a target drawn in this list overlaps a texture: into guest memory first */
             if (attempt) { fprintf(stderr, "pica_gl: a draw's texture overlaps its own target, dropped\n"); return; }
@@ -1824,7 +1825,7 @@ static void pica_gl_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
             lf[64 + 4 * l + 0] = pica_f20(R(b + 0xA)); lf[64 + 4 * l + 1] = pica_f20(R(b + 0xB)); lf[64 + 4 * l + 2] = lf[64 + 4 * l + 3] = 0;
         }
         lf[96] = f24(R(0x04D)); lf[97] = f24(R(0x04E)); lf[98] = lf[99] = 0;
-        bloom_scale(fsu); draw_who = msr_suit_who(); msr_suit_glow(fsu, draw_who);
+        bloom_scale(fsu); msr_suit_glow(fsu, draw_who);
         if (lut_version != light_lut_version) {   /* the LUTs changed (shader: lut[6144 + i] is the fog's) */
             glBindBuffer(GL_TEXTURE_BUFFER, lut_buf);
             glBufferSubData(GL_TEXTURE_BUFFER, 0, sizeof light_lut, light_lut);
