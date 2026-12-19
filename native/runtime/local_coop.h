@@ -21,6 +21,7 @@ int  local_frame(void);                      /* each pass of the main loop; 1: t
 void local_close(void);                      /* the game ends */
 void local_clock_set(int ok, double period, double vblank, double hz);   /* player 1's: the display's clock, for both */
 int  local_clock(double *period, double *vblank, double *hz);            /* player 2's: that clock */
+double local_ahead(double step);             /* player 2's, each tick: how long before player 1's its own comes */
 
 /* the menus (any thread; done in local_frame) */
 void local_start(void);

@@ -294,7 +294,7 @@ static double next_tick(double next, int fps) {
     if (local_role() == LOCAL_PLAYER2) {   /* local co-op: player 1's ticks, a little before them, so that each picture is there for theirs */
         double p1_step, p1_tick, unused;
         if (!local_clock(&p1_step, &p1_tick, &unused) || fabs(p1_step - step) > step * 0.1 || t - p1_tick > 1.0) return next + step;
-        const double ahead = step > 0.012 ? 0.005 : step * 0.5;
+        const double ahead = local_ahead(step);
         double tick = p1_tick - ahead; tick += floor((next + step - tick) / p1_step + 0.5) * p1_step;
         return tick < next + step * 0.5 ? tick + p1_step : tick;
     }

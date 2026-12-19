@@ -78,6 +78,7 @@ int local_frame(void) { return 0; }
 void local_close(void) {}
 void local_clock_set(int, double, double, double) {}
 int local_clock(double*, double*, double*) { return 0; }
+double local_ahead(double) { return 0; }
 void local_start(void) {}
 void local_stop(void) {}
 void local_swap(void) {}
@@ -262,6 +263,7 @@ struct Control {
     std::atomic<std::uint32_t> typing;        // a text field of their menu is typed in
     std::atomic<std::uint32_t> made, picture_w, picture_h, picture_layers;   // the block of pictures, its number
     std::atomic<std::uint32_t> finished;      // pictures so far
+    std::atomic<std::uint32_t> again;         // player 1's: how often one had to be shown again, the next not being there
     std::atomic<std::uint32_t> newest;        // the third place, Fresh when it holds a picture not shown yet
     Ring input;
     Ring link[2][2];                          // [from player 1, from player 2][channel]
@@ -734,6 +736,26 @@ int local_clock(double* period, double* vblank, double* hz) {
     return 0;
 }
 
+// Player 2's picture has to be finished when player 1's game puts its own together: its game's ticks come before player
+// 1's by the time it needs. 5 ms is enough where the GPU has room; where pictures come late although this game keeps its
+// frame rate (not while it loads), a tenth of a frame more at a time, up to eight tenths
+double local_ahead(double step) {
+    static double ahead = 0, of = 0, looked = 0;
+    static std::uint32_t finished = 0, again = 0;
+    if (!C) return 0;
+    if (of != step) { of = step; ahead = step > .012 ? .005 : step * .5; looked = 0; }
+    const double now = Now();
+    if (now - looked < 1) return ahead;
+    const std::uint32_t f = C->finished, a = C->again;
+    const bool kept_up = looked > 0 && now - looked < 1.5 && (f - finished) * step > .9 * (now - looked);
+    if (kept_up && a - again >= 2 && ahead < step * .75) {
+        ahead += step * .1;
+        std::fprintf(stderr, "local: %u of player 2's pictures were late in a second: made %.1f ms ahead now\n", a - again, ahead * 1000);
+    }
+    looked = now; finished = f; again = a;
+    return ahead;
+}
+
 // ---- the menus ----
 void local_start(void) { asked.fetch_or(AskStart); }
 void local_stop(void) { asked.fetch_and(~AskStart); asked.fetch_or(AskStop); }
@@ -823,7 +845,7 @@ int local_picture_take(LocalPictures* out) {
         showing = static_cast<int>(C->newest.exchange(static_cast<std::uint32_t>(showing), std::memory_order_acq_rel) & 3);
         any = true;
         ++shown_new;
-    } else if (any) ++shown_again;
+    } else if (any) { ++shown_again; C->again.fetch_add(1); }
     return any ? showing : -1;
 }
 int local_picture_count(unsigned n[3]) {
