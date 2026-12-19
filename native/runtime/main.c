@@ -1327,6 +1327,7 @@ int main(int argc, char **argv) {
                       : g_exit == MSR_EXIT_LAUNCHER ? "Quit to the launcher" : lost ? lost_how : "the window was closed";
     { extern void pica_vk_saves_wait(void); pica_vk_saves_wait(); }   /* a shader cache save under way lands first */
     if (vk_diag_lost_where()) gpu_lost_end(how, 1);   /* (no shutdown: the driver may never let go of it) */
+    dsp_audio_end();      /* (its thread runs on: no more calls to SDL) */
     video_shutdown();
     msr_coop_stop();      /* the co-op partner told */
     msr_discord_stop();   /* the Discord presence cleared */
