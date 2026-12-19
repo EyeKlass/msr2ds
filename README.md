@@ -527,6 +527,7 @@ address.
 Good to know:
 
 - Both need the same version of msr2ds. The USA, European and Japanese releases have not been mixed in a test yet.
+- Windows, Linux and macOS can play together. The Android app does not have online co-op yet.
 - While your partner is there, the view is 16:9 at the normal zoom and save states are off.
 - You can be in different areas; you then don't see each other, but what you find is still shared.
 - Each game moves its own enemies, so an enemy can stand somewhere else on your partner's screen.
