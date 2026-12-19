@@ -529,6 +529,7 @@ Good to know:
   The other settings are yours.
 - **Bring player 2 to you** on your tab, or **Go to player 1** on theirs, puts player 2 beside you, also from another area.
 - Player 2 can leave and join again at any time; your game goes on.
+- Player 2 starts with your map. After that, each map shows where its own player has been.
 - You hear your game's music. Player 2's game plays their sounds only.
 - It runs the game twice, so it needs about twice the processor and graphics power. It needs the Vulkan renderer, and is not
   in the Android app.
