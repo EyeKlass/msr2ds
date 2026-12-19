@@ -282,7 +282,13 @@ static volatile int a_direct_new;                   /* chosen in this session, n
 void dsp_set_directsound(int on) { a_direct = on; }
 int dsp_take_directsound_new(void) { const int n = a_direct_new; a_direct_new = 0; return n; }
 static void audio_open_device(int quiet);
-static void audio_watch(double now) {               /* the DSP clock's thread, every tick */
+/* The game closes: this thread goes on until the process ends, and must not ask SDL about a stream SDL_Quit has let go
+   of (2026-12-18: crashed in SDL_AudioStreamDevicePaused while a co-op game closed) */
+static pthread_mutex_t end_lock = PTHREAD_MUTEX_INITIALIZER; static volatile int audio_ended;
+void dsp_audio_end(void) {                         /* main.c, before SDL_Quit: waits for a look under way */
+    pthread_mutex_lock(&end_lock); audio_ended = 1; pthread_mutex_unlock(&end_lock);   /* (not D: a game thread stopped for good may hold it) */
+}
+static void audio_watch(double now) {               /* the DSP clock's thread, every tick, under end_lock */
 #ifdef _WIN32
     static double t0, tried; static unsigned taken0, hist; static int stay = -1;
     if (stay < 0) stay = getenv("PWR_AUDIO_STAY") != NULL || (getenv("SDL_AUDIO_DRIVER") && !getenv("PWR_AUDIO_LATE"));
@@ -306,7 +312,7 @@ static void audio_watch(double now) {               /* the DSP clock's thread, e
 }
 
 static void audio_open(void) {
-    static int done; if (done) return; done = 1;
+    static int done; if (done || audio_ended) return; done = 1;
     const char *w = getenv("PWR_DSP_WAV");
     if (w && (wavf = fopen(w, "wb"))) {
         uint8_t h[44] = { 'R','I','F','F',0,0,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,2,0, 0xD8,0x7F,0,0, 0x60,0xFF,1,0, 4,0,16,0, 'd','a','t','a',0,0,0,0 };
@@ -451,7 +457,9 @@ static void *dsp_clock(void *arg) {
         if (next > now) { struct timespec d = { 0, (long)((next - now) * 1e9) }; nanosleep(&d, NULL); }
         else if (now - next > 0.25) next = now;
         dsp_tick();
-        audio_watch(now);
+        pthread_mutex_lock(&end_lock);
+        if (!audio_ended) audio_watch(now);
+        pthread_mutex_unlock(&end_lock);
     }
     return NULL;
 }

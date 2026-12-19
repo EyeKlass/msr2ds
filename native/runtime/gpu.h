@@ -63,6 +63,7 @@ int  video_aniso(void);
 int  video_filter_fsr(void);             /* the upscaling filter is FSR 1 (video_option "filter") */
 const char *video_filter_text(void);    /* the upscaling filter in words, for the log ("FSR 1", "linear", "sharp pixel") */
 void dsp_set_volume(float volume);       /* dsp.c: 0..1 */
+void dsp_audio_end(void);                /* dsp.c: before SDL_Quit */
 int  k_power_saving(void);               /* kernel.c: power-saving waits (sleep, don't spin) */
 int  k_cpu_threads(void);                /* kernel.c: the host's processor threads */
 void k_background_thread(void);          /* kernel.c: the calling thread below the game's (work no frame waits for) */
