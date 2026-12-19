@@ -509,8 +509,13 @@ are kept).
 ## Online co-op
 
 Two players, each in their own game, in one world. You see each other with the right pose, aim and shots, and share items,
-Metroids, DNA, doors and the levels' events. Each player has their own energy and ammunition. A hit on an enemy counts in
-both games, and a Metroid that dies in one dies in the other.
+Metroids, DNA, doors and the levels' events. The enemies are the same for both: you see each one in the same place doing the
+same, it can hurt either of you, and either of you can kill it. What it shoots flies in both games. An enemy goes for the
+player nearest to it, and one that is dead stays dead for both until its area is loaded again. Each player has their own
+energy and ammunition.
+
+Each of you shows in your own [suit colors](#suit-colors). While your partner is out of view, an arrow with their name at
+the edge of the screen points to them. Set your name on the **CO-OP** tab.
 
 **To host:** open the **CO-OP** tab, in the launcher or in the game's menu, and choose **Host a game**. Your game shows a
 six-character join code; give it only to the person you want in your game. Your partner joins the file you play. Turn on
@@ -531,7 +536,9 @@ Good to know:
 - Windows, Linux and macOS can play together. The Android app does not have online co-op yet.
 - While your partner is there, the view is 16:9 at the normal zoom and save states are off.
 - You can be in different areas; you then don't see each other, but what you find is still shared.
-- Each game moves its own enemies, so an enemy can stand somewhere else on your partner's screen.
+- The big bosses with fights in stages (Arachnus, the Diggernaut, the Queen, Ridley) are fought side by side: each game moves
+  its own, and what either of you takes from them counts for both. A Metroid becomes the same one for both about five seconds
+  into its fight.
 - A suit your partner finds is yours as well, and you wear it at once.
 - The map is not shared. Co-op does not work together with Randovania or another mod that changes the game's code.
 
@@ -548,8 +555,8 @@ choose.
 
 The painted light and shade stay, the gray undersuit too, and the Morph Ball goes with its suit. It works with texture
 packs, and in the cutscenes that show Samus in her suit. The arm cannon's glow keeps the game's colors, which tell the beam.
-A game mod that brings its own suit textures keeps them as they are. In online co-op, your partner's Samus shows in your
-colors on your screen.
+A game mod that brings its own suit textures keeps them as they are. In online co-op, your partner sees you in your colors,
+and you see them in theirs.
 
 ## Extras
 
