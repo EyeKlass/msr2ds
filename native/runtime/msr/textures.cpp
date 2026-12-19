@@ -255,7 +255,8 @@ std::deque<u64> queue;                     // PNGs to decode, or kept pixels to 
 // Replacements in the player's suit colors (msr_texture_suit): images of their own, by a key made of the PNG's and the look
 struct Colored { u64 png; int texture; std::array<int, MSR_SUIT_PARTS> rgb; bool stale; };   // stale: another look came since
 std::unordered_map<u64, Colored> colored;
-std::unordered_map<u64, u64> colored_now;  // PNG hash -> its image in the newest look
+std::unordered_map<u64, u64> colored_now;  // PNG hash (and a co-op partner's: PartnersOwn) -> its image in the newest look
+constexpr u64 PartnersOwn = 0x5A3C96E1D27B48F0ull;
 std::deque<HashJob> hash_jobs;             // legacy hashes to work out (before the PNGs: they are small)
 // The upload of a replacement, prepared on a worker (2026-11-03): on a Steam Deck the GX thread spent up to 17 ms
 // copying a 4096x4096 PNG into a new staging buffer and 1-5 ms creating its image, a missed frame each time one came in.
@@ -692,21 +693,22 @@ extern "C" uint64_t msr_texture_find(const uint8_t* level0, uint32_t w, uint32_t
     return key;
 }
 
-extern "C" uint64_t msr_texture_suit(uint64_t key, int texture, unsigned look, const int rgb[MSR_SUIT_PARTS]) {
+extern "C" uint64_t msr_texture_suit(uint64_t key, int texture, int who, unsigned look, const int rgb[MSR_SUIT_PARTS]) {
     std::lock_guard<std::mutex> guard(lock);
-    const u64 wanted = look ? (key ^ (static_cast<u64>(look) << 32 | look) * 0x9E3779B97F4A7C15ull) | 1 : key;
-    if (const auto it = colored_now.find(key); it != colored_now.end() && it->second != wanted) {
+    const u64 owner = who ? key ^ PartnersOwn : key;
+    const u64 wanted = look ? (owner ^ (static_cast<u64>(look) << 32 | look) * 0x9E3779B97F4A7C15ull) | 1 : key;
+    if (const auto it = colored_now.find(owner); it != colored_now.end() && it->second != wanted) {
         if (const auto old = colored.find(it->second); old != colored.end()) { old->second.stale = true; DropColored(it->second); }
-        colored_now.erase(key);
+        colored_now.erase(owner);
     }
     if (look && !colored.count(wanted)) {
         Colored c{key, texture, {}, false};
         std::copy(rgb, rgb + MSR_SUIT_PARTS, c.rgb.begin());
         colored[wanted] = c;
-        colored_now[key] = wanted;
+        colored_now[owner] = wanted;
     } else if (look) {
         colored[wanted].stale = false;   // (these colors again, before they had gone)
-        colored_now[key] = wanted;
+        colored_now[owner] = wanted;
     }
     Request(wanted);
     return wanted;

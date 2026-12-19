@@ -177,6 +177,7 @@ void Tick(CPU* c) {
         while (ready && !k_abandoned() && coop_net_hear(message)) {
             if (message.empty()) continue;
             if (static_cast<u8>(message[0]) <= NewsMessage) ProgressMessage(c, message, area);
+            else if (static_cast<u8>(message[0]) == LooksMessage) LooksTaken(message);
             else if (static_cast<u8>(message[0]) == GoneMessage) FoesGone(c, message, area);
             else if (static_cast<u8>(message[0]) == BoltMessage) BoltsMessage(message, area);
             else FightMessage(c, message, area);
@@ -190,6 +191,7 @@ void Tick(CPU* c) {
         if (k_abandoned()) return;
     }
     PartnerTick(c, linking, layer, area);
+    LooksTick(linking && coop_net_linked(), coop_net_partner());
 }
 
 void Frame(CPU* c) {

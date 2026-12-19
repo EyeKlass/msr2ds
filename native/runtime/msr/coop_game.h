@@ -93,7 +93,7 @@ bool ProgressTick(CPU* c, const std::string& area, bool playing);   // false whe
 void ProgressMessage(CPU* c, const std::string& message, const std::string& area);
 void ProgressReset();        // a save state was loaded
 // The messages' first byte (coop_net_say)
-enum Message : u8 { HelloMessage = 1, WorldMessage = 2, NewsMessage = 3, ShotMessage = 4, HitMessage = 5, GoneMessage = 6, BoltMessage = 7 };
+enum Message : u8 { HelloMessage = 1, WorldMessage = 2, NewsMessage = 3, ShotMessage = 4, HitMessage = 5, GoneMessage = 6, BoltMessage = 7, LooksMessage = 8 };
 // coop_fight.cpp: the partner's shots, the enemies' life
 void FightStart();
 void FightReset();
@@ -121,6 +121,9 @@ bool FoeMayCome(const std::string& name);
 void BoltsReset();
 void BoltsTick(CPU* c, u32 layer, const std::string& area, bool with_partner);
 void BoltsMessage(const std::string& message, const std::string& area);
+// coop_looks.cpp: the partner's name and suit colors, and where they are on the screen
+void LooksTick(bool linked, u32 partner);   // partner: which one, a new number for another (coop_net_partner)
+void LooksTaken(const std::string& message);
 std::string FoeText();               // (tests)
 std::string ActorText();             // (tests)
 std::string StoreText(int which);   // (tests) every value of one of the game's stores

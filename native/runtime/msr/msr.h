@@ -247,15 +247,20 @@ int  msr_texture_copy(uint64_t key, uint8_t **rgba, uint32_t *w, uint32_t *h);
 /* one of her suits' textures (1 and up), or 0: told by its bytes, asked when they are new */
 int  msr_suit_texture(const uint8_t *level0, uint32_t w, uint32_t h, int fmt);
 /* the colors it should have now (rgb: -1 the game's) and a number for them, 0 when none is changed; asked as it is drawn */
-unsigned msr_suit_look(int texture, int rgb[MSR_SUIT_PARTS]);
+unsigned msr_suit_look(int texture, int who, int rgb[MSR_SUIT_PARTS]);
 void msr_suit_recolor(int texture, const int rgb[MSR_SUIT_PARTS], uint8_t *rgba, uint32_t w, uint32_t h);   /* any thread */
 /* where in memory that texture is (0: something else is there now), and a draw about to be made: the glow of a suit's lights
    is a constant in its material, changed here in the draw's copy of the registers (fsu: from 0x040 on) */
 void msr_suit_at(uint32_t address, int texture);
-void msr_suit_glow(uint8_t *fsu);
+void msr_suit_glow(uint8_t *fsu, int who);
+/* co-op: whose Samus the draw about to be made is (0 this player's, 1 the partner's), whether a suit's texture is at that
+   address, and where the two stand (coop_looks.cpp, each frame) */
+int  msr_suit_who(void);
+int  msr_suit_known(uint32_t address);
+void msr_suit_places(const float own[2], const float partner[2], int both);
 /* a texture pack's replacement (msr_texture_find's key) in those colors: a key of its own for msr_texture_take and
    msr_texture_done, colored on the workers; look 0: the key itself. The ones of earlier looks go. */
-uint64_t msr_texture_suit(uint64_t key, int texture, unsigned look, const int rgb[MSR_SUIT_PARTS]);
+uint64_t msr_texture_suit(uint64_t key, int texture, int who, unsigned look, const int rgb[MSR_SUIT_PARTS]);
 
 /* ---- the game's interface pictures (gui_assets.cpp): its sprite sheets and fonts, drawn as the compositor's quads
    with source 3. All main thread; they start loading on the first call. ---- */

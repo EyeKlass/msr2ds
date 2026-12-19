@@ -426,7 +426,8 @@ void FoesTick(CPU* c, u32 layer, const std::string& area, bool with_partner) {
             continue;
         }
         const auto known = foes.find(hash);
-        if (known == foes.end() && KindOfFoe(enemy.actor) == FoeKind::Scripted) continue;
+        // (nor one that is there only for its entrance: Alpha_005_Intro)
+        if (known == foes.end() && (KindOfFoe(enemy.actor) == FoeKind::Scripted || name.find("Intro") != std::string::npos)) continue;
         Foe& foe = known == foes.end() ? foes[hash] : known->second;
         if (foe.actor != enemy.actor) { foe.name = name; foe.mine = true; Learn(foe, enemy.actor); }
         foe.ready = OrdinaryLife(life) || now - foe.since > Opening;

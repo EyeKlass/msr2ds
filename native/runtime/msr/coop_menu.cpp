@@ -96,6 +96,12 @@ std::string NewToken() {
 
 }   // namespace
 
+std::string coop_clean_name(const std::string& typed) { return CleanName(typed); }
+std::string coop_menu_own_name() {
+    const std::lock_guard<std::mutex> guard(lock);
+    return !name.empty() ? name : the_link.host ? "Player 1" : "Player 2";
+}
+
 std::string coop_pack_save() {
     const std::string dir = Env("PWR_SAVE_DIR");
     const fs::path root = (dir.empty() ? user / "native-save" : Path(dir)) / "savedata";

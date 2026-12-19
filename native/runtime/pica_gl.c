@@ -287,6 +287,7 @@ static void surf_free(Surf *s) {
 /* the texture cache (below) */
 typedef struct { uint32_t addr, w, h; int fmt, levels; GLuint tex; uint64_t hash; uint32_t checked_list;
                  double last_ms; uint64_t rep_bytes;   /* when it was last drawn with (tex_trim); the replacement's size */
+                 int who;   /* a suit's texture in a co-op partner's colors (msr_suit_who): 1 */
                  int suit; unsigned suit_look; int suit_rgb[MSR_SUIT_PARTS]; int rep_again; uint64_t rep_src;   /* Samus's suit colors, as pica_vk.c */
                  uint64_t rep_key; GLuint rep; int rep_extra, find_pending, glyph_sheet; unsigned glyph_ver, dump_gen; } Tex;   /* rep: a texture pack's */
 static Tex *texs; static int ntex, cap_tex;
@@ -724,6 +725,7 @@ static void tex_replace(Tex *t) {
 static GLuint alias_tex(uint32_t addr, uint32_t w, uint32_t h, int fmt, int levels);
 /* the texture for a unit's registers; 0 with *flush set when a target drawn in this command list overlaps it without being
    it (its pixels must reach guest memory first: the caller reads back and tries again) */
+static int draw_who;   /* whose Samus the draw being made is (msr_suit_who) */
 static GLuint tex_get(int unit, int *flush) {
     tex_lod_extra[unit] = 0; tex_packed[unit] = 0;
     static const int dimr[3] = { 0x082, 0x092, 0x09A }, addrr[3] = { 0x085, 0x095, 0x09D }, fmtr[3] = { 0x08E, 0x096, 0x09E }, lodr[3] = { 0x084, 0x094, 0x09C };
@@ -741,13 +743,14 @@ static GLuint tex_get(int unit, int *flush) {
     }
     { GLuint a = alias_tex(addr, w, h, fmt, levels); if (a) return a; }   /* a target copied here, at the internal resolution */
     wb_complete_range(addr, addr + size, NULL);   /* a target drawn in an earlier list, or a copy, whose bytes are the texture's */
+    const int who = draw_who && msr_suit_known(R(addrr[unit]));   /* (a suit's texture has two copies while a partner is there) */
     Tex *t = NULL;
-    for (int i = 0; i < ntex; i++) if (texs[i].addr == addr && texs[i].w == w && texs[i].h == h && texs[i].fmt == fmt && texs[i].levels == levels) { t = &texs[i]; break; }
+    for (int i = 0; i < ntex; i++) if (texs[i].addr == addr && texs[i].who == who && texs[i].w == w && texs[i].h == h && texs[i].fmt == fmt && texs[i].levels == levels) { t = &texs[i]; break; }
     int need = 0;
     if (!t) {
         if (ntex == cap_tex) { cap_tex = cap_tex ? cap_tex * 2 : 256; texs = realloc(texs, (size_t)cap_tex * sizeof *texs); }
         t = &texs[ntex++]; memset(t, 0, sizeof *t);
-        t->addr = addr; t->w = w; t->h = h; t->fmt = fmt; t->levels = levels;
+        t->addr = addr; t->w = w; t->h = h; t->fmt = fmt; t->levels = levels; t->who = who;
         t->tex = tex_new(w, h, 0, levels);
         t->hash = hash_mem(addr, size); t->checked_list = list_no; need = 1;
         g_tex_held = (unsigned)ntex; g_tex_held_bytes += tex_bytes_of(w, h, levels);
@@ -758,16 +761,16 @@ static GLuint tex_get(int unit, int *flush) {
     }
     if (!need && t->glyph_sheet && t->glyph_ver != msr_glyph_version()) need = 1;   /* another device's face-button icons */
     if (t->suit && !need) {   /* the player's suit colors changed (a pack's replacement stays until its new one is there) */
-        int rgb[MSR_SUIT_PARTS]; const unsigned look = msr_suit_look(t->suit, rgb);
+        int rgb[MSR_SUIT_PARTS]; const unsigned look = msr_suit_look(t->suit, t->who, rgb);
         if (look != t->suit_look) {
             t->suit_look = look; memcpy(t->suit_rgb, rgb, sizeof rgb);
             tex_upload(t);
-            if (t->rep_key) { t->rep_src = msr_texture_suit(t->rep_key, t->suit, look, rgb); t->rep_again = 1; }
+            if (t->rep_key) { t->rep_src = msr_texture_suit(t->rep_key, t->suit, t->who, look, rgb); t->rep_again = 1; }
         }
     }
     const uint64_t had_key = need ? 0 : t->rep_key;
     if (need) {   /* new bytes: a texture pack may replace them (looked up by their hash, msr/textures.cpp) */
-        t->suit = msr_suit_texture(g_mem + addr, w, h, fmt); msr_suit_at(R(addrr[unit]), t->suit); t->suit_look = t->suit ? msr_suit_look(t->suit, t->suit_rgb) : 0; t->rep_again = 0;
+        t->suit = msr_suit_texture(g_mem + addr, w, h, fmt); msr_suit_at(R(addrr[unit]), t->suit); t->suit_look = t->suit ? msr_suit_look(t->suit, t->who, t->suit_rgb) : 0; t->rep_again = 0;
         t->glyph_sheet = msr_glyph_sheet(g_mem + addr, w, h, fmt); t->glyph_ver = msr_glyph_version();
         if (t->rep) { g_tex_held_bytes -= t->rep_bytes; g_tex_packed--; t->rep_bytes = 0; }
         tex_delete(&t->rep);
@@ -776,7 +779,7 @@ static GLuint tex_get(int unit, int *flush) {
         tex_upload(t);
     } else if (t->find_pending)   /* a pack worker works out its hash: asked again (the game's texture shows meanwhile) */
         t->rep_key = msr_texture_find(g_mem + addr, w, h, fmt, t->hash, &t->find_pending);
-    if (t->rep_key != had_key) t->rep_src = t->suit ? msr_texture_suit(t->rep_key, t->suit, t->suit_look, t->suit_rgb) : t->rep_key;
+    if (t->rep_key != had_key) t->rep_src = t->suit ? msr_texture_suit(t->rep_key, t->suit, t->who, t->suit_look, t->suit_rgb) : t->rep_key;
     if (g_msr_dump_gen && (need || t->dump_gen != g_msr_dump_gen)) {   /* "Dump game textures": offered once (msr/textures.cpp) */
         t->dump_gen = g_msr_dump_gen; msr_texture_dump(g_mem + addr, w, h, fmt, t->hash);
     }
@@ -1821,7 +1824,7 @@ static void pica_gl_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
             lf[64 + 4 * l + 0] = pica_f20(R(b + 0xA)); lf[64 + 4 * l + 1] = pica_f20(R(b + 0xB)); lf[64 + 4 * l + 2] = lf[64 + 4 * l + 3] = 0;
         }
         lf[96] = f24(R(0x04D)); lf[97] = f24(R(0x04E)); lf[98] = lf[99] = 0;
-        bloom_scale(fsu); msr_suit_glow(fsu);
+        bloom_scale(fsu); draw_who = msr_suit_who(); msr_suit_glow(fsu, draw_who);
         if (lut_version != light_lut_version) {   /* the LUTs changed (shader: lut[6144 + i] is the fog's) */
             glBindBuffer(GL_TEXTURE_BUFFER, lut_buf);
             glBufferSubData(GL_TEXTURE_BUFFER, 0, sizeof light_lut, light_lut);
