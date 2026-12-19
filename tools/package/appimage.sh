@@ -8,6 +8,7 @@
 # emulator-based build's externals/zstd). LINUXDEPLOY: the linuxdeploy AppImage (it collects libpng and
 # the others the program links; the system keeps glibc, the Vulkan loader, X11, Wayland and the sound servers).
 # MSR_NETDEPS: online co-op's libraries (tools/build_netdeps.sh; default ~/msr2ds-netdeps, built there when missing).
+# MSR_SHADERC: the vertex shader compiler (tools/build_shaderc.sh; default ~/msr2ds-shaderc, built there when missing).
 # MSR_JOBS: parallel compiles (default 8). The AppImage holds the program, recomp/ (the recompiler: the launcher
 # builds the native code from the player's dump with it) and the licenses. No game code or data.
 set -euo pipefail
@@ -26,6 +27,8 @@ version="$(sed -n 's/^set(MSR_NATIVE_VERSION "\([^"]*\)").*/\1/p' "$root/native/
 
 netdeps="${MSR_NETDEPS:-$HOME/msr2ds-netdeps}"
 bash "$root/tools/build_netdeps.sh" "$netdeps"
+shaderc="${MSR_SHADERC:-$HOME/msr2ds-shaderc}"
+MSR_JOBS="$jobs" bash "$root/tools/build_shaderc.sh" "$shaderc"
 cmake -S "$root/native" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release ${sdl:+-DMSR_SDL3_SOURCE="$sdl"} \
       ${zstd:+-DMSR_ZSTD_SOURCE="$zstd"} -DMSR_NETDEPS="$netdeps"
 ninja -C "$build" -j "$jobs" msr-native
@@ -33,9 +36,13 @@ ninja -C "$build" -j "$jobs" msr-native
 appdir="$build/AppDir"
 rm -rf "$appdir"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/share/msr-native" "$appdir/usr/share/applications" \
-         "$appdir/usr/share/icons/hicolor/512x512/apps" "$appdir/usr/share/doc/msr-native"
+         "$appdir/usr/share/icons/hicolor/512x512/apps" "$appdir/usr/share/doc/msr-native" "$appdir/usr/lib"
 cp "$build/msr-native" "$appdir/usr/bin/msr-native"
 strip -s "$appdir/usr/bin/msr-native"
+# loaded by name at run time (runtime/pica_vsgen.c), so linuxdeploy does not see it; without it the game's vertex shaders run
+# on the GPU's interpreter, far slower (#131)
+cp "$shaderc/lib/libshaderc_shared.so.1" "$appdir/usr/lib/"
+cp "$shaderc/LICENSE-shaderc.txt" "$appdir/usr/share/doc/msr-native/LICENSE-shaderc.txt"
 # the recompiler, where the launcher looks for it: usr/share/msr-native/recomp/tools/msr/recomp/build_module.py
 grep -v '^#' "$root/tools/msr/recomp/bundle_files.txt" | tr -d '\r' | while read -r file; do
   [ -n "$file" ] || continue
@@ -70,4 +77,6 @@ rm -f "$OUTPUT"
   --desktop-file "$appdir/usr/share/applications/msr-native.desktop" \
   --icon-file "$appdir/usr/share/icons/hicolor/512x512/apps/msr-native.png" \
   --exclude-library "libvulkan.so*" --output appimage)   # the system's Vulkan loader finds its own drivers
+# the compiler must be in it: a package without it works, only slowly, and nobody notices
+[ -f "$appdir/usr/lib/libshaderc_shared.so.1" ] || { echo "the AppImage lacks libshaderc" >&2; exit 1; }
 ls -la "$OUTPUT"

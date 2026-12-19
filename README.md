@@ -812,7 +812,9 @@ No dump is needed to build: the program holds nothing from the game. It needs
 CMake, Ninja, GCC or Clang, SDL3, the Vulkan headers and loader, glslc (or
 glslangValidator), zstd, and libpng with zlib (without libpng, texture packs are
 left out). At run time it loads libshaderc if it can find it, to translate the
-game's vertex shaders; without it they run on a generic interpreter shader. The
+game's vertex shaders; without it they run on a generic interpreter shader,
+which weak graphics run several times slower. The releases bring it (on Linux
+`tools/build_shaderc.sh` builds it for the AppImage). The
 version is `MSR_NATIVE_VERSION` in `native/CMakeLists.txt`.
 
 A build started from its build folder finds the recompiler in the source tree,
@@ -900,7 +902,8 @@ hold no user folder and nothing from the game.
 `native/` (from Woohoo! Flight School) is GPL-3.0-or-later (`native/LICENSE`);
 `src/` and `tools/`, from the emulator-based port, stay GPL-2.0-or-later
 (`license.txt`). Dear ImGui and AMD FidelityFX FSR 1 are MIT. The macOS app also
-holds MoltenVK and shaderc (Apache 2.0), SDL 3 (zlib) and libpng; the Android
+holds MoltenVK and shaderc (Apache 2.0; in the Windows zip and the Linux
+AppImage too), SDL 3 (zlib) and libpng; the Android
 app holds volk (MIT) and libadrenotools (BSD 2-Clause) too. *Metroid:
 Samus Returns* belongs to Nintendo; this project contains none of it and is not
 affiliated with Nintendo.
