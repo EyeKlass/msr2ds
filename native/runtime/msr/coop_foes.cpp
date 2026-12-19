@@ -277,15 +277,6 @@ void Scan(u32 layer) {
     }
 }
 
-// The Metroids' actors come from pools: pool#alpha@alpha0 ...
-bool IsMetroid(u32 actor) {
-    const u32 name = rd32(actor + ActorName), at = Valid(name) ? rd32(name) : 0;
-    const std::string text = Valid(at) ? Text(at, 40) : "";
-    for (const char* kind : {"pool#alpha", "pool#gamma", "pool#zeta", "pool#omega", "pool#metroid"})
-        if (text.rfind(kind, 0) == 0) return true;
-    return false;
-}
-
 float Apart(u32 actor, const std::array<float, 3>& from) {
     const u32 m = actor + EntityMatrix;
     return std::hypot(Rf(m + 12) - from[0], Rf(m + 28) - from[1]);
@@ -302,6 +293,31 @@ bool StandsStill(u32 player) {
 }
 
 }   // namespace
+
+// By its pool's name: pool#gullugg@gullugg0, pool#alphaevolved@alphaevolved0 ...
+FoeKind KindOfFoe(u32 actor) {
+    static std::unordered_map<u32, FoeKind> kinds;
+    const u32 name = rd32(actor + ActorName);
+    if (const auto it = kinds.find(name); it != kinds.end()) return it->second;
+    if (kinds.size() > 2000) kinds.clear();
+    const u32 at = Valid(name) ? rd32(name) : 0;
+    const std::string text = Valid(at) ? Text(at, 40) : "";
+    const auto is = [&](std::initializer_list<const char*> list) {
+        return std::any_of(list.begin(), list.end(), [&](const char* kind) { return text.rfind(std::string("pool#") + kind, 0) == 0; });
+    };
+    return kinds[name] = is({"arachnus", "manicminerbot", "queen", "ridley"}) ? FoeKind::Scripted
+                       : is({"alpha", "gamma", "zeta", "omega", "metroid"}) ? FoeKind::Metroid : FoeKind::Common;
+}
+
+u32 FoeDriven(u32 actor) {
+    for (const auto& [hash, foe] : foes)
+        if (foe.actor == actor) return together && foe.ready && foe.mine ? hash : 0;
+    return 0;
+}
+u32 FoeActor(u32 name) {
+    const auto it = foes.find(name);
+    return it != foes.end() ? it->second.actor : 0;
+}
 
 void FoesStart(bool hosting) { host = hosting; trace = std::getenv("PWR_COOP_TRACE") != nullptr; FoesReset(); }
 void FoesReset() { foes.clear(); gone.clear(); scanned = false; next_scan = 0; }
@@ -410,7 +426,7 @@ void FoesTick(CPU* c, u32 layer, const std::string& area, bool with_partner) {
             continue;
         }
         const auto known = foes.find(hash);
-        if (known == foes.end() && !OrdinaryLife(life) && !IsMetroid(enemy.actor)) continue;
+        if (known == foes.end() && KindOfFoe(enemy.actor) == FoeKind::Scripted) continue;
         Foe& foe = known == foes.end() ? foes[hash] : known->second;
         if (foe.actor != enemy.actor) { foe.name = name; foe.mine = true; Learn(foe, enemy.actor); }
         foe.ready = OrdinaryLife(life) || now - foe.since > Opening;

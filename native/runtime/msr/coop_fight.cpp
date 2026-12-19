@@ -121,7 +121,7 @@ void EnemyHit(CPU* c) {
 }   // namespace
 
 std::map<std::string, Enemy>& Enemies() { return enemies; }
-bool OrdinaryLife(u32 life) { return rd32(life) == EnemyLifeVtable; }
+bool OrdinaryLife(u32 life) { return KindOfFoe(rd32(life + ComponentActor)) == FoeKind::Common; }
 
 // An enemy's life component; 0 when it is gone
 u32 LifeOf(Enemy& enemy) {

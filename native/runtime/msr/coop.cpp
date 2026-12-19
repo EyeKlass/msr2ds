@@ -178,12 +178,15 @@ void Tick(CPU* c) {
             if (message.empty()) continue;
             if (static_cast<u8>(message[0]) <= NewsMessage) ProgressMessage(c, message, area);
             else if (static_cast<u8>(message[0]) == GoneMessage) FoesGone(c, message, area);
+            else if (static_cast<u8>(message[0]) == BoltMessage) BoltsMessage(message, area);
             else FightMessage(c, message, area);
         }
         if (k_abandoned()) return;
         FightTick(c, area, ready && PartnerHere());
         if (k_abandoned()) return;
         FoesTick(c, layer, area, ready && PartnerHere());
+        if (k_abandoned()) return;
+        BoltsTick(c, layer, area, ready && PartnerHere());
         if (k_abandoned()) return;
     }
     PartnerTick(c, linking, layer, area);
@@ -284,6 +287,6 @@ void coop_game_stop() {
     asked = Ask::Stop;
 }
 bool coop_game_available() { return available; }
-extern "C" void msr_coop_reset(void) { ProgressReset(); FightReset(); FoesReset(); }   // a save state was loaded (state.c)
+extern "C" void msr_coop_reset(void) { ProgressReset(); FightReset(); FoesReset(); BoltsReset(); }   // a save state was loaded (state.c)
 extern "C" int msr_coop_linked(void) { return linking && coop_net_linked(); }
 extern "C" void msr_coop_stop(void) { coop_net_close(); }   // the game ends

@@ -93,7 +93,7 @@ bool ProgressTick(CPU* c, const std::string& area, bool playing);   // false whe
 void ProgressMessage(CPU* c, const std::string& message, const std::string& area);
 void ProgressReset();        // a save state was loaded
 // The messages' first byte (coop_net_say)
-enum Message : u8 { HelloMessage = 1, WorldMessage = 2, NewsMessage = 3, ShotMessage = 4, HitMessage = 5, GoneMessage = 6 };
+enum Message : u8 { HelloMessage = 1, WorldMessage = 2, NewsMessage = 3, ShotMessage = 4, HitMessage = 5, GoneMessage = 6, BoltMessage = 7 };
 // coop_fight.cpp: the partner's shots, the enemies' life
 void FightStart();
 void FightReset();
@@ -103,7 +103,11 @@ bool FightKillBoss(CPU* c);
 struct Enemy { u32 point = 0, actor = 0; float life = 0; bool known = false; };   // point: its spawn point
 std::map<std::string, Enemy>& Enemies();   // this area's, by their spawn points' names: the same in both games
 u32 LifeOf(Enemy& enemy);            // its life component (and its actor, in `enemy`); 0 when it is not there
-bool OrdinaryLife(u32 life);         // not a boss's
+bool OrdinaryLife(u32 life);         // not a Metroid's or a boss's
+enum class FoeKind { Common, Metroid, Scripted };   // Scripted: the bosses whose fights are scripts in stages
+FoeKind KindOfFoe(u32 actor);
+u32 FoeDriven(u32 actor);            // the name's hash of an enemy this game drives for both; 0 for any other actor
+u32 FoeActor(u32 name);              // and the actor of that name here, 0 without one
 constexpr u32 LifeLeft = 0x38;       // in it: what is left
 // coop_foes.cpp: the same enemies in the same places in both games
 void FoesStart(bool hosting);
@@ -113,6 +117,10 @@ void FoesReceive(const u8* data, int size);
 void FoesGone(CPU* c, const std::string& message, const std::string& area);
 void FoeDied(CPU* c, const std::string& name, bool ordinary);   // not a boss
 bool FoeMayCome(const std::string& name);
+// coop_bolts.cpp: what those enemies shoot
+void BoltsReset();
+void BoltsTick(CPU* c, u32 layer, const std::string& area, bool with_partner);
+void BoltsMessage(const std::string& message, const std::string& area);
 std::string FoeText();               // (tests)
 std::string ActorText();             // (tests)
 std::string StoreText(int which);   // (tests) every value of one of the game's stores
