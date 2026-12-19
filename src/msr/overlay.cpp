@@ -27,6 +27,9 @@
 #include "msr/cheats.h"
 #include "msr/frame_rate.h"
 #include "msr/overlay.h"
+#ifdef MSR_NATIVE
+#include "../../native/runtime/msr/coop_looks.h"
+#endif
 #include "msr/presentation.h"
 #ifdef MSR_NATIVE
 extern "C" {   // native/runtime/msr/touch_controls.cpp (msr.h's, which this file does not include)
@@ -968,6 +971,7 @@ void Overlay::BuildFrame(std::uint32_t width, std::uint32_t height, void (*new_f
         DrawTouchControls(static_cast<float>(width), static_cast<float>(height));
     }
     if (!launching) DrawShaderBuild(scale, static_cast<float>(width), static_cast<float>(height));
+    if (!launching && !building) DrawPartner(static_cast<float>(width), static_cast<float>(height));
     if (GetPlayerSettings().show_fps && !launching) {
         DrawFps(scale, static_cast<float>(width));
     }
@@ -1482,6 +1486,39 @@ void Overlay::DrawTexturePacks(float label_width, const std::function<void()>& d
 #endif
     }
     DrawModsFooter(snapshot, packs_note);
+}
+
+/// Online co-op: an arrow with the partner's name at the view's edge, toward them while they are out of it (in this area;
+/// native/runtime/msr/coop_looks.cpp).
+void Overlay::DrawPartner(float width, float height) {
+#ifdef MSR_NATIVE
+    const CoopTag tag = coop_partner_tag(width, height);
+    if (!tag.on) return;
+    auto* draw = ImGui::GetBackgroundDrawList();
+    ImFont* font = Theme::title_font ? Theme::title_font : ImGui::GetFont();
+    const float size = std::max(height * .034f, 15.f), r = size * .66f;
+    const ImVec2 w = font->CalcTextSizeA(size, FLT_MAX, 0.f, tag.name.c_str());
+    // (their suit's color, lightened so a dark one still reads)
+    const auto light = [&](int shift) { const float c = static_cast<float>(tag.rgb >> shift & 255); return static_cast<int>(c + (255.f - c) * .5f); };
+    const int alpha = static_cast<int>(255.f * tag.alpha);
+    const ImU32 color = IM_COL32(light(16), light(8), light(0), alpha), shade = IM_COL32(0, 10, 22, alpha * 9 / 10);
+    const float margin = size * .5f;
+    const float a = std::atan2(tag.dy, tag.dx), cos = std::cos(a), sin = std::sin(a);
+    // the arrow at the edge, the name behind it, both inside the window
+    const float back = std::abs(cos) * (w.x * .5f + r * 1.6f) + std::abs(sin) * (w.y * .5f + r * 1.5f);
+    const ImVec2 tip{std::clamp(tag.x, margin + r, width - margin - r), std::clamp(tag.y, margin + r, height - margin - r)};
+    ImVec2 at{std::clamp(tip.x - cos * back, margin + w.x * .5f, std::max(margin + w.x * .5f, width - margin - w.x * .5f)),
+              std::clamp(tip.y - sin * back, margin + w.y * .5f, std::max(margin + w.y * .5f, height - margin - w.y * .5f))};
+    const auto point = [&](float turn, float far) { return ImVec2{tip.x + std::cos(a + turn) * far, tip.y + std::sin(a + turn) * far}; };
+    draw->AddTriangleFilled(point(0.f, r * 1.35f), point(2.45f, r * 1.35f), point(-2.45f, r * 1.35f), shade);
+    draw->AddTriangleFilled(point(0.f, r), point(2.45f, r), point(-2.45f, r), color);
+    at = {std::floor(at.x - w.x * .5f), std::floor(at.y - w.y * .5f)};
+    const float o = std::max(1.f, size * .06f);
+    for (int i = 0; i < 8; ++i) draw->AddText(font, size, {at.x + o * std::cos(i * .785f), at.y + o * std::sin(i * .785f)}, shade, tag.name.c_str());
+    draw->AddText(font, size, at, color, tag.name.c_str());
+#else
+    (void)width; (void)height;
+#endif
 }
 
 void Overlay::DrawFps(float scale, float width) {
@@ -2588,7 +2625,7 @@ bool Overlay::DrawSuitColors(PlayerSettings& p, bool in_game, float scale, float
         suit_page = false;
         suit_page_left = true;
     }
-    Note("The Morph Ball goes with its suit. In online co-op your partner's Samus shows in these colors on your screen; they see their own.");
+    Note("The Morph Ball goes with its suit. In online co-op your partner sees you in these colors, and you see them in theirs.");
     return changed;
 }
 
@@ -2998,6 +3035,15 @@ void Overlay::DrawCoop(const LauncherSnapshot& l, float label_width, const std::
         if (!l.coop_hosting || l.coop_code.empty()) default_focus();
     } else {
         note();
+        Label("Your name", label_width);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (!coop_name_editing) std::snprintf(coop_name_input.data(), coop_name_input.size(), "%s", l.coop_name.c_str());
+        ImGui::InputTextWithHint("##coopname", "Player", coop_name_input.data(), 17);
+        coop_name_editing = ImGui::IsItemActive();
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            Act(OverlayAction::Kind::CoopName, 0, coop_name_input.data());
+        }
+        Note("Your partner sees it beside the arrow that points to you.");
         ImGui::BeginDisabled(l.active && !l.can_play);
         if (ImGui::Button(l.active ? "Host a game (starts the game)" : "Host a game", {-FLT_MIN, 0.f})) {
             Act(OverlayAction::Kind::CoopHost);
@@ -3009,16 +3055,6 @@ void Overlay::DrawCoop(const LauncherSnapshot& l, float label_width, const std::
         bool open = l.coop_open_to_anyone;
         if (OnOff("##coopopen", &open)) {
             Act(OverlayAction::Kind::CoopOpenToAnyone, 0, open ? "1" : "0");
-        }
-        if (l.coop_open_to_anyone) {
-            Label("Your name", label_width);
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            if (!coop_name_editing) std::snprintf(coop_name_input.data(), coop_name_input.size(), "%s", l.coop_name.c_str());
-            ImGui::InputTextWithHint("##coopname", "Player", coop_name_input.data(), 17);
-            coop_name_editing = ImGui::IsItemActive();
-            if (ImGui::IsItemDeactivatedAfterEdit()) {
-                Act(OverlayAction::Kind::CoopName, 0, coop_name_input.data());
-            }
         }
         Note(l.coop_open_to_anyone ? "Your game is in every msr2ds launcher's list of open games: anyone can join it and play "
                                      "your file with you. The code works as well."

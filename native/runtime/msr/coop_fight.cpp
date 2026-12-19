@@ -29,7 +29,7 @@ constexpr GameAddr SpawnPointSpawn{0x204514};   // (spawn point component): the 
 constexpr GameAddr EnemyDamage{0x3648F8};       // (life component, hit): cheats.cpp
 constexpr u32 HitDamage = 0x04, HitBy = 0x08;   // in a hit: the damage, the actor whose it is
 constexpr u32 ComponentActor = 0x08, SpawnPointActor = 0x98, ActorName = 0x3C, ActorLife = 0x12C, ActorGuns = 0x1A4;
-constexpr u32 Life = 0x38;                      // of a life component: what is left
+constexpr u32 Life = LifeLeft;
 constexpr u32 LifeDie = 0x88;                   // its method (life, 1, 0)
 constexpr GameAddr EnemyLifeVtable{0x6D347C}, BossLifeVtable{0x6D1514}, LarvaLifeVtable{0x6DB878};
 constexpr u32 GunOwner = 0x0C, GunFire = 0x18;
@@ -49,7 +49,6 @@ std::vector<Shot> fired;        // this player's, since the last tick
 std::deque<Shot> coming;        // the partner's, until their moment
 Shot current;                   // ...the one being repeated
 
-struct Enemy { u32 point = 0; u32 actor = 0; float life = 0; bool known = false; };
 std::map<std::string, Enemy> enemies;   // by their spawn point's name
 
 u32 Milliseconds() { return static_cast<u32>(static_cast<unsigned long long>(Now() * 1000)); }
@@ -98,9 +97,15 @@ void SpawnHook(CPU* c) {
     const u32 name = ValidRange(actor, 0x40) ? rd32(actor + ActorName) : 0;
     const u32 text = Valid(name) ? rd32(name) : 0;
     if (!Valid(text) || enemies.size() > 512) return;
-    Enemy& enemy = enemies[Text(text, 100)];
+    const std::string spawned = Text(text, 100);
+    Enemy& enemy = enemies[spawned];
     enemy = Enemy{};
     enemy.point = point;
+    if (!FoeMayCome(spawned)) {   // dead in the world both share: not made
+        c->r[0] = 0;
+        c->r[15] = c->r[14] & ~1u;
+        c->thumb = c->r[14] & 1;
+    }
 }
 
 // The partner's shots take nothing: their damage came from the partner's game
@@ -112,6 +117,11 @@ void EnemyHit(CPU* c) {
     if (trace) std::fprintf(stderr, "coop: a hit of %.1f by %08x%s\n", Rf(hit + HitDamage), static_cast<unsigned>(by), IsPartner(by) ? " (the partner)" : "");
     if (IsPartner(by)) Wf(hit + HitDamage, 0.f);
 }
+
+}   // namespace
+
+std::map<std::string, Enemy>& Enemies() { return enemies; }
+bool OrdinaryLife(u32 life) { return KindOfFoe(rd32(life + ComponentActor)) == FoeKind::Common; }
 
 // An enemy's life component; 0 when it is gone
 u32 LifeOf(Enemy& enemy) {
@@ -126,17 +136,20 @@ u32 LifeOf(Enemy& enemy) {
     return life;
 }
 
+namespace {
+
 void PutU32(std::string& out, u32 v) { out.append(reinterpret_cast<const char*>(&v), 4); }
 u32 GetU32(const std::string& in, std::size_t& at) { u32 v = 0; if (at + 4 <= in.size()) std::memcpy(&v, in.data() + at, 4); at += 4; return v; }
 void PutFloat(std::string& out, float f) { u32 bits; std::memcpy(&bits, &f, 4); PutU32(out, bits); }
 float GetFloat(const std::string& in, std::size_t& at) { const u32 bits = GetU32(in, at); float f; std::memcpy(&f, &bits, 4); return f; }
 
 // What an enemy lost here, and what it has left here (0 or less: it is dead)
-void SayHit(const std::string& area, const std::string& name, float lost, float left) {
+void SayHit(const std::string& area, const std::string& name, float lost, float left, bool ordinary) {
     std::string message(1, static_cast<char>(HitMessage));
     PutU32(message, NameHash(area));
     PutFloat(message, lost);
     PutFloat(message, left);
+    PutU32(message, ordinary);
     message += name;
     coop_net_say(message);
 }
@@ -219,9 +232,10 @@ void FightTick(CPU* c, const std::string& area, bool together) {
         if (!std::isfinite(now)) continue;
         const float lost = enemy.life - now;
         if (enemy.known && lost > .01f && together) {
-            SayHit(area, name, lost, now);
+            SayHit(area, name, lost, now, OrdinaryLife(at));
             if (trace) std::fprintf(stderr, "coop: %s lost %.1f, %.1f left\n", name.c_str(), lost, now);
         }
+        if (enemy.known && enemy.life > 0 && now <= 0) FoeDied(c, name, OrdinaryLife(at));
         enemy.life = now;
         enemy.known = true;
     }
@@ -249,8 +263,10 @@ void FightMessage(CPU* c, const std::string& message, const std::string& area) {
     }
     const float lost = GetFloat(message, at);
     const float there = GetFloat(message, at);   // what it has left in the partner's game
+    const bool ordinary = GetU32(message, at) != 0;
     if (at >= message.size() || !(lost >= 0) || !(lost < 1e6f) || !std::isfinite(there)) return;
     const std::string name = message.substr(at, 100);
+    if (there <= 0) FoeDied(c, name, ordinary);
     const auto it = enemies.find(name);
     if (it == enemies.end()) return;
     const u32 life = LifeOf(it->second);
@@ -265,10 +281,11 @@ void FightMessage(CPU* c, const std::string& message, const std::string& area) {
         it->second.known = true;
         return;
     }
+    FoeDied(c, name, ordinary);
     it->second.life = 0;
     it->second.known = false;
     CallGame(c, rd32(rd32(life) + LifeDie), {{life, 1, 0}, {}});
-    if (there > 0) SayHit(area, name, 0, 0);   // its last life went only here: it dies in the partner's game as well
+    if (there > 0) SayHit(area, name, 0, 0, ordinary);   // its last life went only here: it dies in the partner's game as well
 }
 
 // (tests) the enemies known in this area: spawn point, its enemy's name, life (-1: none now) and where it is, each ending in ;

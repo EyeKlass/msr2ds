@@ -90,6 +90,9 @@ inline std::atomic<bool> room_fog{false};
 inline std::array<std::atomic<int>, SuitColors::ColorCount> suit_colors{};
 /// The suit drawn last (SuitColors::Suit), for the menu's page to open on; -1 none yet
 inline std::atomic<int> suit_worn{-1};
+/// Online co-op: the partner's colors, as they chose them, and the suit they wear
+inline std::array<std::atomic<int>, SuitColors::ColorCount> partner_suit_colors{};
+inline std::atomic<int> partner_suit{0};
 
 /// HUD element size relative to the game's own pixels (1 = same size as on the 3DS).
 inline std::atomic<float> hud_scale{.6f};

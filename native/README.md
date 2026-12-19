@@ -420,7 +420,9 @@ tests). Tested on Windows with an RTX 5090 at 1x-10x internal resolution (4K = 9
   last one shown until it is there. A texel's part comes from its hue, and near two parts' hues from the texels around it.
   The visor and the lights also glow: a constant in the last combiner stage, laid over where the suit's second texture
   (`samus..._a`) has green, changed in each draw's copy of the registers (`msr_suit_glow`). The cannon's constant is the
-  beam's and stays.
+  beam's and stays. A co-op partner's Samus wears the same textures: her draws are told by where her model stands (the
+  vertex shader's c8 and c9 end in its x and y: `msr_suit_who`), and each suit texture has a second copy for them
+  (`Tex.who`) in the colors the partner chose.
 - Online co-op (2026-12-17): two players, each in their own game, in one world. `coop.cpp` runs it once a frame on the
   game's thread; `coop_game.cpp` is its way into the game (calls, Lua, actors by name).
   - The partner (`coop_partner.cpp`): an actor of Samus's own class, made as a spawn point makes one, with everything but
@@ -435,9 +437,24 @@ tests). Tested on Windows with an RTX 5090 at 1x-10x internal resolution (4K = 9
     (tanks, DNA, Metroids) goes as what was added, with its cause (the item's flag, the Metroid's group), and a cause
     counts once on each side. Dying puts the store back to the checkpoint; what both had is written again. A value of the
     port's own (`COOP_WORLD`) names the world both play.
+  - Enemies (`coop_foes.cpp`, 2026-12-18): one world's, told apart by their spawn points' names. The game of the nearer
+    player drives each: there it thinks. In the other one its AI, navigation, movement, animation and script parts are off,
+    and it is put where the first has it: place, angles and the bones' turns, 30 times a second (kind 2 on the "play"
+    channel, ~14 bytes a bone), shown as late as the partner is. Its attack and collision stay on, so it hurts there too.
+    A driver that is paused or silent for half a second, or whose player is clearly farther away, is replaced: each
+    change counts the enemy's `turn` up, and the higher turn drives. A skeleton's +0x2C0 also says whose its animator is:
+    it must be put back as it was, or the level's end frees the animator twice. The dead: each game tells an arriving
+    partner whom it has seen die in the area (`GoneMessage`); a copy there is deleted and its spawn point makes no new one
+    (the hook on 0x204514). Metroids join five seconds into their fight; Arachnus, the Diggernaut, the Queen and Ridley do not.
+  - What they shoot (`coop_bolts.cpp`): pooled actors whose attack part is of a class of its own (0x6D1F14). The game that
+    drives the shooter tells of each once, as it is born: kind, shooter, place, direction, speed. The other takes one out
+    of its pool and launches it as the game's attacks do (the flying part's method at +0xF0, which takes the shooter):
+    the hits come out of the shot's own flight, so one that is only moved from outside hurts nobody.
+  - Looks (`coop_looks.cpp`): the partner's name and suit colors, and the arrow to them while they are out of the view
+    (the world draws' projection and view, noted by `pica_sw.c`; drawn by `Overlay::DrawPartner`).
   - Fights (`coop_fight.cpp`): a shot is a call of the gun's fire method, made again on the partner actor's own gun with
     the direction it had; it opens doors but takes nothing from enemies. An enemy is named by its spawn point, and what
-    its life loses in one game it loses in the other. Each game moves its own enemies.
+    its life loses in one game it loses in the other.
   - The link (`coop_net.cpp`, `runtime/netrelay.cpp`): the gminustwo ports' room service (`wss://relay.gminustwo.workers.dev`,
     a Cloudflare Worker in 3DWorldRecomp's `service/relay`, shared with 3D New Land; msr2ds is in its `GAMES` as
     `00040000001bb200` for every release) gives the host's game a six-character code and keeps its room open while it
@@ -459,7 +476,7 @@ tests). Tested on Windows with an RTX 5090 at 1x-10x internal resolution (4K = 9
     started to join link later; `PWR_COOP_ECHO=<frames>` shows Samus's own past beside her; `PWR_COOP_CONSOLE=<file>` runs Lua and
     the game's functions from a file; `PWR_COOP_TRACE=1` logs moves, shots and hits, `PWR_COOP_TIMES=1` the cost (0.2 ms a
     frame on a Ryzen 9 9950X3D).
-  - Not shared: the map, each game's own movements of the enemies, and reserve tanks' contents. Not with a game mod that
+  - Not shared: the map, and reserve tanks' contents. Not with a game mod that
     changes the game's code (Randovania's).
 - The Mods and Textures tabs follow their folders (2026-11-04, `overlay_host.cpp` ModsScanner): while one of them
   shows, in the launcher or the game, a thread of its own scans the folders again about once a second, so a pack or

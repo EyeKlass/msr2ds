@@ -1272,10 +1272,21 @@ static void room_fog_draw(int k) {
     memcpy(pica_regs, keep, sizeof keep);
 }
 /* each draw, before it is made (shaded: its vertices, of an interface draw) */
+int msr_view_wanted(void); void msr_view_note(const float proj[16], const float world[16]);   /* msr/coop_looks.cpp: the scene's camera */
 static void room_fog_see(const Vtx *shaded, const uint32_t *slots, uint32_t count) {
     if (fb_w != 240 || fb_h != 400 || !pica_vk_enabled()) return;
     const int top = f24(R(0x041)) == 120.f && f24(R(0x043)) == 200.f;
     if (top && (R(0x107) & 1)) {
+        if (msr_view_wanted() && (R(0x100) & 3) != 3 && msr_single() && msr_world_in_play()) {
+            static V4 last[8]; const V4 *c = pica_vs_cf;
+            if (c[3].x == 0.f && c[3].y == 0.f && c[3].z == -1.f && c[3].w == 0.f && c[7].x == 0.f && c[7].y == 0.f && c[7].z == 0.f && c[7].w == 1.f) {
+                static uint32_t seen; extern unsigned g_gsp_top_swaps;   /* (once a picture is enough, and when it changes) */
+                if (seen != g_gsp_top_swaps || memcmp(last, c, sizeof last)) {
+                    seen = g_gsp_top_swaps; memcpy(last, c, sizeof last);
+                    msr_view_note((const float *)(const void *)&c[0], (const float *)(const void *)&c[4]);
+                }
+            }
+        }
         if ((R(0x100) & 3) == 3 || !msr_room_fog_on() || !msr_single() || !msr_world_in_play()) return;
         const V4 *c = pica_vs_cf;
         if (c[3].x != 0.f || c[3].y != 0.f || c[3].z != -1.f || c[3].w != 0.f || c[7].x != 0.f || c[7].y != 0.f || c[7].z != 0.f || c[7].w != 1.f) return;

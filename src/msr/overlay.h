@@ -555,6 +555,7 @@ private:
     bool DrawSuitColors(PlayerSettings& p, bool in_game, float scale, float label_width, bool fresh);   ///< true: changed
     void DrawHint(float scale, float width, float height);
     void DrawFps(float scale, float width);
+    void DrawPartner(float width, float height);   ///< msr-native's co-op: the way to a partner out of the view
     /// One frame of the menu up to ImGui::Render, after the backend's `new_frame`; the backend then draws it.
     void BuildFrame(std::uint32_t width, std::uint32_t height, void (*new_frame)());
     void PlayerChanged(bool layout);

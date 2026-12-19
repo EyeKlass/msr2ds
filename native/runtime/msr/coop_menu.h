@@ -25,6 +25,8 @@ void coop_menu_join(const std::string& typed);   // the launcher: the host's cod
 void coop_menu_stop();
 void coop_menu_open_to_anyone(bool open);
 void coop_menu_name(const std::string& typed);
+std::string coop_menu_own_name();              // "Player 1" or "Player 2" without one of their own
+std::string coop_clean_name(const std::string& typed);   // letters, digits, spaces and a few marks, 16 at most
 void coop_menu_join_any();                    // the launcher: the fullest open game that takes a player (8 s to find one)
 void coop_menu_browse();                      // the launcher's CO-OP tab shows: the list of open games is wanted
 // The launcher, each frame: true once the game should start, with the environment set for it (coop_menu_started clears it)

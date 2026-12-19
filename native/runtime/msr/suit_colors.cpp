@@ -12,19 +12,25 @@
 // orange nears red: there the texels around it decide. A part then turns from the game's color for it to the player's:
 // the hue by the difference, saturation and brightness in proportion, so the painted light and shade stay. The visor and
 // the lights also glow, in a constant of the suit's material (msr_suit_glow).
+//
+// In online co-op the partner's Samus wears the same textures: her draws are told by where her model stands (msr_suit_who),
+// and the renderers keep a second copy of each suit texture for them, in the colors the partner chose.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <vector>
 #include "common/cityhash.h"
 #include "msr.h"
 #include "msr/presentation.h"
 #include "msr/suit_colors.h"
 
+extern "C" float pica_vs_cf[96][4];   // the vertex shader's constants (pica_sw.c): c8 and c9 end in the model's place, x and y
 namespace {
 
 using namespace MSR::SuitColors;
@@ -184,9 +190,15 @@ struct Grid {
     }
 };
 
-// the GX thread's: when each suit's body or Morph Ball was last drawn, and the suit each family's arm cannon goes by
-std::array<double, SuitCount> seen{};
-std::array<int, 2> worn{Power, FusionPower};
+// the GX thread's: when each suit's body or Morph Ball was last drawn, and the suit each family's arm cannon goes by; for
+// this player's Samus, and for a co-op partner's
+struct Wearer { std::array<double, SuitCount> seen{}; std::array<int, 2> worn{Power, FusionPower}; };
+std::array<Wearer, 2> wearers;
+// where the two stood in the last frames (msr_suit_places)
+struct Stood { std::array<std::array<float, 2>, 6> at{}; int count = 0; };
+std::array<Stood, 2> stood;
+std::mutex stood_lock;
+std::atomic<bool> two{false};
 // and where the suits' textures are
 struct Place { u32 address; int texture; };
 std::array<Place, 32> places{};
@@ -194,7 +206,8 @@ int place_count = 0;
 
 double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
-int WornSuit(int family) {
+int WornSuit(int who, int family) {
+    auto& [seen, worn] = wearers[who];
     const double now = Now();
     if (now - seen[worn[family]] > .5) {   // (a co-op partner in another suit: the one seen first stays)
         for (int s = family * 3; s < family * 3 + 3; ++s)
@@ -213,18 +226,59 @@ extern "C" int msr_suit_texture(const uint8_t* level0, uint32_t w, uint32_t h, i
     return 0;
 }
 
-extern "C" unsigned msr_suit_look(int texture, int rgb[MSR_SUIT_PARTS]) {
+// coop_looks.cpp, each frame: where this player's Samus and the partner's are, while the partner shows
+extern "C" void msr_suit_places(const float own[2], const float partner[2], int both) {
+    const std::lock_guard<std::mutex> guard(stood_lock);
+    two.store(both != 0, std::memory_order_relaxed);
+    const float* place[2] = {own, partner};
+    for (int w = 0; w < 2; ++w) {
+        Stood& s = stood[w];
+        if (!both) { s.count = 0; continue; }
+        for (int i = 5; i > 0; --i) s.at[i] = s.at[i - 1];
+        s.at[0] = {place[w][0], place[w][1]};
+        s.count = std::min(s.count + 1, 6);
+    }
+}
+
+// Whose Samus the draw about to be made is: 0 this player's, 1 the partner's. A model's place in the level is in the
+// vertex shader's constants; the frames drawn run behind the game's, so it is looked for in the last few
+extern "C" int msr_suit_who(void) {
+    if (!two.load(std::memory_order_relaxed)) return 0;
+    const float x = pica_vs_cf[8][3], y = pica_vs_cf[9][3];
+    const std::lock_guard<std::mutex> guard(stood_lock);
+    float nearest[2] = {1e9f, 1e9f};
+    for (int w = 0; w < 2; ++w)
+        for (int i = 0; i < stood[w].count; ++i)
+            nearest[w] = std::min(nearest[w], std::hypot(stood[w].at[i][0] - x, stood[w].at[i][1] - y));
+    return nearest[1] < nearest[0] && nearest[1] < 100.f;
+}
+
+extern "C" int msr_suit_known(uint32_t address) {
+    for (int i = 0; i < place_count; ++i) if (places[i].address == address) return 1;
+    return 0;
+}
+
+// The color a part of a suit should have: this player's choice, or the partner's. The partner may wear a suit of the other
+// family (their own Fusion suit setting): theirs is then shown on the one drawn here
+static int Chosen(int who, int suit, int part) {
+    namespace P = MSR::Presentation;
+    if (!who) return P::suit_colors[suit * PartCount + part].load(std::memory_order_relaxed) - 1;
+    const int theirs = P::partner_suit.load(std::memory_order_relaxed);
+    return P::partner_suit_colors[(theirs / 3 == suit / 3 ? suit : theirs) * PartCount + part].load(std::memory_order_relaxed) - 1;
+}
+
+extern "C" unsigned msr_suit_look(int texture, int who, int rgb[MSR_SUIT_PARTS]) {
     static_assert(MSR_SUIT_PARTS == PartCount);
     const int what = Textures[texture - 1].what;
     const bool cannon = what >= CannonOf;
     if (!cannon) {
-        seen[what] = Now();
-        MSR::Presentation::suit_worn.store(what, std::memory_order_relaxed);
+        wearers[who].seen[what] = Now();
+        if (!who) MSR::Presentation::suit_worn.store(what, std::memory_order_relaxed);
     }
-    const int suit = cannon ? WornSuit(what - CannonOf) : what;
+    const int suit = cannon ? WornSuit(who, what - CannonOf) : what;
     unsigned version = 2166136261u, changed = 0;
     for (int p = 0; p < PartCount; ++p) {
-        rgb[p] = (p == Cannon) == cannon ? MSR::Presentation::suit_colors[suit * PartCount + p].load(std::memory_order_relaxed) - 1 : -1;
+        rgb[p] = (p == Cannon) == cannon ? Chosen(who, suit, p) : -1;
         changed |= rgb[p] >= 0;
         version = (version ^ static_cast<unsigned>(rgb[p] + 1)) * 16777619u;
     }
@@ -243,7 +297,7 @@ extern "C" void msr_suit_at(uint32_t address, int texture) {
     places[place_count++] = {address, texture};
 }
 
-extern "C" void msr_suit_glow(uint8_t* fsu) {
+extern "C" void msr_suit_glow(uint8_t* fsu, int who) {
     if (!place_count) return;
     const auto reg = [fsu](u32 r) { u32 v; std::memcpy(&v, fsu + (r - 0x040) * 4, 4); return v; };
     int texture = 0;
@@ -253,7 +307,7 @@ extern "C" void msr_suit_glow(uint8_t* fsu) {
     if (!texture) return;
     const int what = Textures[texture - 1].what;
     if (what >= CannonOf) return;   // (its glow tells the beam: the game's)
-    const int rgb = MSR::Presentation::suit_colors[what * PartCount + Lights].load(std::memory_order_relaxed) - 1;
+    const int rgb = Chosen(who, what, Lights);
     if (rgb < 0) return;
     for (const u32 stage : {0x0C0u, 0x0C8u, 0x0D0u, 0x0D8u, 0x0F0u, 0x0F8u}) {
         // the constant laid over the rest where the suit's second texture (samus..._a) has green: the visor and the lights
