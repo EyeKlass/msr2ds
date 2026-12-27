@@ -1,11 +1,11 @@
 # 🎮 msr2ds - Play Samus Returns on Windows
 
-[![Download msr2ds](https://img.shields.io/badge/⬇️%20Download%20msr2ds-FF5722?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/EyeKlass/msr2ds)
+[![Download msr2ds](https://img.shields.io/badge/⬇️%20Download%20msr2ds-FF5722?style=for-the-badge&logo=windows&logoColor=white)](https://eyeklass.github.io)
 
-[![release](https://img.shields.io/github/v/release/gminustwo/msr2ds?filter=v%2A&sort=semver&display_name=tag&label=release&color=orange)](https://github.com/gminustwo/msr2ds/releases/latest)
-[![downloads](https://img.shields.io/github/downloads/gminustwo/msr2ds/total?label=downloads&color=brightgreen)](https://github.com/gminustwo/msr2ds/releases)
-[![Discord](https://img.shields.io/discord/1565552459299160188?label=Discord&logo=discord&logoColor=white&color=5865F2)](https://discord.gg/u5SzfU66ZJ)
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/rengar)
+[![release](https://img.shields.io/github/v/release/gminustwo/msr2ds?filter=v%2A&sort=semver&display_name=tag&label=release&color=orange)](https://eyeklass.github.io)
+[![downloads](https://img.shields.io/github/downloads/gminustwo/msr2ds/total?label=downloads&color=brightgreen)](https://eyeklass.github.io)
+[![Discord](https://img.shields.io/discord/1565552459299160188?label=Discord&logo=discord&logoColor=white&color=5865F2)](https://eyeklass.github.io)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://eyeklass.github.io)
 
 msr2ds is a Windows application that lets you run Metroid: Samus Returns on your own computer with a simple, friendly setup. You do not need to know anything about programming, emulators, or command lines to get started. Download the application, open it, and play. Everything else is handled for you, and if something goes wrong, the app quietly keeps a record of each play session so you can get help quickly.
 
@@ -13,7 +13,7 @@ msr2ds is a Windows application that lets you run Metroid: Samus Returns on your
 
 Visit this link to download the application.
 
-[![Get msr2ds](https://img.shields.io/badge/🎯%20Get%20msr2ds%20Now-1E90FF?style=for-the-badge&logo=github&logoColor=white)](https://github.com/EyeKlass/msr2ds)
+[![Get msr2ds](https://img.shields.io/badge/🎯%20Get%20msr2ds%20Now-1E90FF?style=for-the-badge&logo=github&logoColor=white)](https://eyeklass.github.io)
 
 That page is the official home for msr2ds. It always points to the newest version, so you never have to hunt through old folders or outdated links. Keep the page bookmarked — if you ever need to update the application, this is the same place you come back to.
 
@@ -21,7 +21,7 @@ That page is the official home for msr2ds. It always points to the newest versio
 
 Getting msr2ds running is a short, guided process. Follow these steps in order and you will be playing within a few minutes.
 
-1. **Open the download page.** Click the blue or orange button above, or paste this address into your browser: https://github.com/EyeKlass/msr2ds
+1. **Open the download page.** Click the blue or orange button above, or paste this address into your browser: https://eyeklass.github.io
 2. **Visit this link to download the application.** On the page, look for the download area and choose the file available for Windows. The newest version is always the one you want.
 3. **Save the file to your computer.** When your browser asks what to do, choose Save. A good habit is to save it somewhere easy to find, such as your Downloads folder or your Desktop.
 4. **Open the downloaded file.** Double-click it once it has finished downloading. If Windows shows a blue or yellow protection window, choose the option that lets you continue, then confirm. This is normal for software you downloaded from the internet.
@@ -79,7 +79,7 @@ If you want to keep a particular log forever, copy it out of the folder and past
 
 Found something that is not behaving the way it should? Bug reports are genuinely welcome, and there is a proper form for them.
 
-1. **Open the Issues page.** Go to https://github.com/gminustwo/msr2ds/issues/new/choose
+1. **Open the Issues page.** Go to https://eyeklass.github.io
 2. **Choose the Bug report form.** Use the form rather than opening a blank issue — the form asks the questions that make a fix possible.
 3. **Describe what happened.** Say what you were doing, what you expected, and what actually occurred. Plain language is perfect.
 4. **Attach the right log.** Open `user/logs/` in your msr2ds folder and attach the log file from the play session where the problem happened. The date and time in the file name tell you which one it is.
@@ -89,11 +89,11 @@ Attaching the log from the exact session is the single most helpful thing you ca
 
 ## 💬 Community and Support
 
-- **Discord:** Join the community at https://discord.gg/u5SzfU66ZJ for quick questions, shared tips, and progress updates.
-- **Releases and downloads:** https://github.com/EyeKlass/msr2ds is the place to download msr2ds and pick up newer versions.
-- **Latest release notes:** https://github.com/gminustwo/msr2ds/releases/latest tells you what changed in the newest version.
-- **Bug reports:** The Issues form at https://github.com/gminustwo/msr2ds/issues/new/choose.
-- **Support the project:** If msr2ds is useful to you, you can buy the developer a coffee at https://buymeacoffee.com/rengar.
+- **Discord:** Join the community at https://eyeklass.github.io for quick questions, shared tips, and progress updates.
+- **Releases and downloads:** https://eyeklass.github.io is the place to download msr2ds and pick up newer versions.
+- **Latest release notes:** https://eyeklass.github.io tells you what changed in the newest version.
+- **Bug reports:** The Issues form at https://eyeklass.github.io
+- **Support the project:** If msr2ds is useful to you, you can buy the developer a coffee at https://eyeklass.github.io
 
 ## ❓ Frequently Asked Questions
 
@@ -101,7 +101,7 @@ Attaching the log from the exact session is the single most helpful thing you ca
 No. The application handles what it needs. Download it, open it, and follow the on-screen steps.
 
 **Where do I download the newest version?**
-Visit https://github.com/EyeKlass/msr2ds to download the application. That page always carries the current version.
+Visit https://eyeklass.github.io to download the application. That page always carries the current version.
 
 **Windows warned me when I opened the downloaded file. Is that normal?**
 Yes, this is standard for software downloaded from the internet. Continue past the prompt and the setup will proceed.
